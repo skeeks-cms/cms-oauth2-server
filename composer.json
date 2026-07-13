@@ -1,0 +1,21 @@
+{
+    "name": "skeeks/cms-oauth2-server",
+    "description": "OAuth 2.1 authorization server for SkeekS CMS",
+    "type": "yii2-extension",
+    "license": "BSD-3-Clause",
+    "require": {
+        "php": "^7.4|^8.0",
+        "skeeks/cms": "^6.4 || dev-master"
+    },
+    "autoload": {
+        "psr-4": {
+            "skeeks\\cms\\oauth2\\": "src/"
+        }
+    },
+    "extra": {
+        "config-plugin": {
+            "web": ["src/config/common.php", "src/config/web.php"],
+            "console": ["src/config/common.php", "src/config/console.php"]
+        }
+    }
+}

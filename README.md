@@ -6,5 +6,5 @@ resource indicators and scoped bearer tokens for SkeekS CMS integrations.
 The package is transport-neutral. Consumers such as `skeeks/cms-mcp` register
 their resources and scopes through the `oauth2Server.resources` configuration.
 
-See `AGENTS.md` for mandatory engineering rules and `docs/architecture.md` for
-the package boundary and resource-registration model.
+See `AGENTS.md` for architecture, resource registration and mandatory
+engineering rules for AI agents.

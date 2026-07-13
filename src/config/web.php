@@ -5,6 +5,7 @@ return [
         'cms' => [
             'controllerMap' => [
                 'oauth' => \skeeks\cms\oauth2\controllers\OauthController::class,
+                'admin-profile' => \skeeks\cms\oauth2\controllers\AdminProfileController::class,
             ],
         ],
     ],

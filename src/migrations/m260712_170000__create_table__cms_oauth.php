@@ -12,6 +12,7 @@ class m260712_170000__create_table__cms_oauth extends Migration
                 'id' => $this->primaryKey(), 'created_at' => $this->integer(), 'updated_at' => $this->integer(),
                 'client_id' => $this->string(128)->notNull(), 'secret_hash' => $this->string(255)->notNull(),
                 'name' => $this->string(255)->notNull(), 'redirect_uris' => $this->text(), 'scopes' => $this->text(),
+                'scope_mode' => $this->string(16)->notNull()->defaultValue('dynamic'),
                 'is_active' => $this->boolean()->notNull()->defaultValue(1),
             ], $options);
             $this->createIndex('cms_oauth_client__client_id', 'cms_oauth_client', 'client_id', true);

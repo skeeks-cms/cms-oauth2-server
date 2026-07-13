@@ -82,7 +82,8 @@ class OauthController extends Controller
             }
         }
 
-        $scopes = $this->server()->normalizeScopes($payload['scope'] ?? $this->server()->getScopesSupported());
+        $hasExplicitScope = array_key_exists('scope', $payload);
+        $scopes = $this->server()->normalizeScopes($hasExplicitScope ? $payload['scope'] : $this->server()->getScopesSupported());
         if (!$this->server()->validateScopes($scopes)) {
             throw new BadRequestHttpException('Invalid scope.');
         }
@@ -94,7 +95,9 @@ class OauthController extends Controller
             'secret_hash' => password_hash($secret, PASSWORD_DEFAULT),
             'name' => (string)($payload['client_name'] ?? 'OAuth Client'),
             'redirect_uris' => Json::encode($redirectUris),
-            'scopes' => Json::encode($scopes), 'is_active' => 1,
+            'scopes' => Json::encode($scopes),
+            'scope_mode' => $hasExplicitScope ? CmsOauthClient::SCOPE_MODE_FIXED : CmsOauthClient::SCOPE_MODE_DYNAMIC,
+            'is_active' => 1,
         ]);
         if (!$client->save()) {
             throw new BadRequestHttpException('Failed to register OAuth client: '.$this->errors($client));
@@ -128,7 +131,7 @@ class OauthController extends Controller
             throw new BadRequestHttpException($e->getMessage());
         }
         $scopes = $this->server()->normalizeScopes($scope ?: $resourceConfig['scopes']);
-        if (!$client->allowsScopes($scopes) || !$this->server()->validateScopes($scopes, $resourceConfig['scopes'])) {
+        if (!$client->allowsScopes($scopes, $this->server()->getScopesSupported()) || !$this->server()->validateScopes($scopes, $resourceConfig['scopes'])) {
             throw new BadRequestHttpException('Invalid scope for this client or resource.');
         }
         if (!$code_challenge || $code_challenge_method !== 'S256') {

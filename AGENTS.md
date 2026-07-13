@@ -26,14 +26,35 @@ The MCP package is only one consumer. Future REST APIs must be able to register
 resources without changing OAuth controller code. Public endpoints remain under
 `/cms/oauth/*`; standard metadata is exposed through well-known routes.
 
+The package extends the existing CMS admin profile through the `admin-profile`
+controller map. The "Connected applications" action lists only the current
+user's active OAuth connections. Revocation actions must be POST-only, retain
+CSRF protection and scope every update by `cms_user_id`; users must never be
+able to inspect or revoke another user's tokens. Revoking a connection must
+also consume that user's outstanding authorization codes for the same client.
+
 ## Invariants
 
 - Do not hardcode `/cms/mcp`, MCP tool names or MCP scopes in OAuth classes.
 - Let consumers register resources and scopes through `oauth2Server.resources`.
 - Keep authorization code flow with PKCE S256; do not reintroduce plain PKCE.
 - Store client secrets, authorization codes and access tokens only as hashes.
+- Never display token hashes, client secret hashes, authorization codes or raw
+  access tokens in the connected-applications interface.
 - Validate client, redirect URI, scopes, PKCE verifier and resource indicator.
 - Bind access tokens to their requested resource and scopes.
+- Treat a dynamically registered client with an omitted `scope` field as
+  following the server's current supported scopes. This lets the same client
+  request newly added resource scopes during a later authorization flow.
+- Treat a dynamically registered client with an explicit `scope` field as
+  fixed; it must never gain scopes outside that registered allow-list.
+- Never add newly introduced scopes to an already issued access token. The
+  client must run authorization again so the user deliberately receives a new
+  scoped token.
+- The scope-mode migration marks legacy registrations as `dynamic`, because
+  registrations created before this distinction cannot reveal whether their
+  stored scope snapshot was explicit. Operators that intentionally maintained
+  a restricted legacy client must set its `scope_mode` to `fixed`.
 - Consume authorization codes atomically to prevent replay.
 - Keep OAuth controllers, models and migrations out of `skeeks/cms`.
 - Preserve historical migration class names already present in migration history.
@@ -44,5 +65,7 @@ resources without changing OAuth controller code. Public endpoints remain under
 - Verify authorization-server and protected-resource metadata.
 - Verify tokens cannot be used for another resource or without required scopes.
 - Verify dynamic registration rejects unsafe redirect URIs and unknown scopes.
+- Verify omitted-scope clients can reauthorize for newly registered resource
+  scopes and explicit-scope clients cannot.
 - Validate Composer JSON and PHP syntax when a PHP runtime is available.
 - Use `ast-index` before raw search for SkeekS vendor symbols.

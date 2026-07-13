@@ -23,7 +23,8 @@ class CmsOauthAccessToken extends ActiveRecord
     {
         return static::find()->andWhere(['token_hash' => static::hashToken($token), 'revoked_at' => null])->andWhere(['>', 'expires_at', time()])->one();
     }
-    public function hasScope($scope) { return in_array((string)$scope, (array)Json::decode((string)$this->scopes), true); }
+    public function hasScope($scope) { return in_array((string)$scope, $this->getScopes(), true); }
+    public function getScopes() { return (array)Json::decode((string)$this->scopes); }
     public function isForResource($resource) { return !$this->resource || rtrim($this->resource, '/') === rtrim((string)$resource, '/'); }
     public function getClient() { return $this->hasOne(CmsOauthClient::class, ['id' => 'client_id']); }
     public function getCmsUser() { return $this->hasOne(CmsUser::class, ['id' => 'cms_user_id']); }

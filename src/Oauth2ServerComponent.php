@@ -13,6 +13,7 @@ class Oauth2ServerComponent extends Component
 {
     public $issuerPath = '/cms/oauth';
     public $tokenLifetime = 2592000;
+    public $refreshTokenLifetime = 7776000;
     public $authorizationCodeLifetime = 300;
     public $resources = [];
 
@@ -77,6 +78,20 @@ class Oauth2ServerComponent extends Component
         }
 
         return $token;
+    }
+
+    public function supportsRefreshTokens(): bool
+    {
+        try {
+            $refresh = CmsOauthAccessToken::getDb()->getTableSchema('cms_oauth_refresh_token', true);
+            $access = CmsOauthAccessToken::getDb()->getTableSchema('cms_oauth_access_token', true);
+            return $refresh !== null
+                && $access !== null
+                && isset($access->columns['refresh_token_family'])
+                && isset($access->columns['last_used_at']);
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 
     public function normalizeResource($resource): string

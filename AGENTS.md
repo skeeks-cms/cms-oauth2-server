@@ -38,7 +38,7 @@ also consume that user's outstanding authorization codes for the same client.
 - Do not hardcode `/cms/mcp`, MCP tool names or MCP scopes in OAuth classes.
 - Let consumers register resources and scopes through `oauth2Server.resources`.
 - Keep authorization code flow with PKCE S256; do not reintroduce plain PKCE.
-- Store client secrets, authorization codes and access tokens only as hashes.
+- Store client secrets, authorization codes, access tokens and refresh tokens only as hashes.
 - Never display token hashes, client secret hashes, authorization codes or raw
   access tokens in the connected-applications interface.
 - Validate client, redirect URI, scopes, PKCE verifier and resource indicator.
@@ -56,6 +56,11 @@ also consume that user's outstanding authorization codes for the same client.
   stored scope snapshot was explicit. Operators that intentionally maintained
   a restricted legacy client must set its `scope_mode` to `fixed`.
 - Consume authorization codes atomically to prevent replay.
+- Rotate refresh tokens atomically. A refresh token can be consumed only once.
+- Treat reuse of a consumed refresh token as a compromised session and revoke
+  its complete refresh-token family together with all related access tokens.
+- Revoking a user connection must revoke its access tokens, refresh tokens and
+  outstanding authorization codes in one transaction.
 - Keep OAuth controllers, models and migrations out of `skeeks/cms`.
 - Preserve historical migration class names already present in migration history.
 - Do not add `.idea/` to Git.

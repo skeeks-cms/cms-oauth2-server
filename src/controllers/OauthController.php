@@ -3,10 +3,10 @@
 namespace skeeks\cms\oauth2\controllers;
 
 use skeeks\cms\base\Controller;
-use skeeks\cms\oauth2\models\CmsOauthAccessToken;
 use skeeks\cms\oauth2\models\CmsOauthAuthorizationCode;
 use skeeks\cms\oauth2\models\CmsOauthClient;
 use skeeks\cms\oauth2\Oauth2ServerComponent;
+use skeeks\cms\oauth2\services\OauthTokenService;
 use Yii;
 use yii\filters\AccessControl;
 use yii\filters\VerbFilter;
@@ -38,13 +38,15 @@ class OauthController extends Controller
     public function actionAuthorizationServer($path = null)
     {
         Yii::$app->response->format = Response::FORMAT_JSON;
+        $grantTypes = ['authorization_code'];
+        if ($this->server()->supportsRefreshTokens()) { $grantTypes[] = 'refresh_token'; }
         return [
             'issuer' => $this->server()->getIssuer(),
             'authorization_endpoint' => Url::to(['/cms/oauth/authorize'], true),
             'token_endpoint' => Url::to(['/cms/oauth/token'], true),
             'registration_endpoint' => Url::to(['/cms/oauth/register'], true),
             'response_types_supported' => ['code'],
-            'grant_types_supported' => ['authorization_code'],
+            'grant_types_supported' => $grantTypes,
             'token_endpoint_auth_methods_supported' => ['client_secret_basic', 'client_secret_post'],
             'code_challenge_methods_supported' => ['S256'],
             'scopes_supported' => $this->server()->getScopesSupported(),
@@ -102,10 +104,12 @@ class OauthController extends Controller
         if (!$client->save()) {
             throw new BadRequestHttpException('Failed to register OAuth client: '.$this->errors($client));
         }
+        $grantTypes = ['authorization_code'];
+        if ($this->server()->supportsRefreshTokens()) { $grantTypes[] = 'refresh_token'; }
         return [
             'client_id' => $client->client_id, 'client_secret' => $secret,
             'client_id_issued_at' => time(), 'client_secret_expires_at' => 0,
-            'redirect_uris' => $redirectUris, 'grant_types' => ['authorization_code'],
+            'redirect_uris' => $redirectUris, 'grant_types' => $grantTypes,
             'response_types' => ['code'], 'scope' => implode(' ', $scopes),
             'token_endpoint_auth_method' => 'client_secret_basic',
         ];
@@ -157,8 +161,13 @@ class OauthController extends Controller
     public function actionToken()
     {
         Yii::$app->response->format = Response::FORMAT_JSON;
-        if (Yii::$app->request->post('grant_type') !== 'authorization_code') {
-            throw new BadRequestHttpException('Only grant_type=authorization_code is supported.');
+        Yii::$app->response->headers->set('Cache-Control', 'no-store');
+        Yii::$app->response->headers->set('Pragma', 'no-cache');
+        $grantType = (string)Yii::$app->request->post('grant_type');
+        $supportedGrantTypes = ['authorization_code'];
+        if ($this->server()->supportsRefreshTokens()) { $supportedGrantTypes[] = 'refresh_token'; }
+        if (!in_array($grantType, $supportedGrantTypes, true)) {
+            throw new BadRequestHttpException('Unsupported grant_type.');
         }
         $clientId = Yii::$app->request->post('client_id');
         $clientSecret = Yii::$app->request->post('client_secret');
@@ -167,6 +176,15 @@ class OauthController extends Controller
         if (!$client || !$client->validateSecret($clientSecret)) {
             throw new UnauthorizedHttpException('Invalid OAuth client credentials.');
         }
+
+        if ($grantType === 'refresh_token') {
+            $refreshToken = (string)Yii::$app->request->post('refresh_token');
+            if ($refreshToken === '') {
+                throw new BadRequestHttpException('refresh_token is required.');
+            }
+            return $this->tokenService()->refresh($client, $refreshToken);
+        }
+
         $authCode = CmsOauthAuthorizationCode::findActiveByCode(Yii::$app->request->post('code'));
         if (!$authCode || (int)$authCode->client_id !== (int)$client->id) {
             throw new BadRequestHttpException('Invalid authorization code.');
@@ -184,27 +202,11 @@ class OauthController extends Controller
             throw new BadRequestHttpException('Invalid code_verifier.');
         }
 
-        $plainToken = Yii::$app->security->generateRandomString(64);
-        $expiresIn = (int)$this->server()->tokenLifetime;
-        $token = new CmsOauthAccessToken([
-            'created_at' => time(), 'client_id' => $client->id, 'cms_user_id' => $authCode->cms_user_id,
-            'token_hash' => CmsOauthAccessToken::hashToken($plainToken), 'scopes' => $authCode->scopes,
-            'resource' => $resource, 'expires_at' => time() + $expiresIn,
-        ]);
-        $transaction = CmsOauthAuthorizationCode::getDb()->beginTransaction();
-        try {
-            $consumed = CmsOauthAuthorizationCode::updateAll(['used_at' => time()], ['id' => $authCode->id, 'used_at' => null]);
-            if ($consumed !== 1) { throw new BadRequestHttpException('Authorization code has already been used.'); }
-            if (!$token->save()) { throw new BadRequestHttpException('Failed to create access token: '.$this->errors($token)); }
-            $transaction->commit();
-        } catch (\Throwable $e) {
-            $transaction->rollBack();
-            throw $e;
-        }
-        return ['access_token' => $plainToken, 'token_type' => 'Bearer', 'expires_in' => $expiresIn, 'scope' => implode(' ', Json::decode($authCode->scopes))];
+        return $this->tokenService()->exchangeAuthorizationCode($client, $authCode, $resource);
     }
 
     protected function server(): Oauth2ServerComponent { return Yii::$app->get('oauth2Server'); }
+    protected function tokenService(): OauthTokenService { return new OauthTokenService(['server' => $this->server()]); }
     protected function getJsonPayload(): array
     {
         $payload = Yii::$app->request->bodyParams ?: Yii::$app->request->post();

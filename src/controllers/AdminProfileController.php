@@ -44,7 +44,7 @@ class AdminProfileController extends \skeeks\cms\controllers\AdminProfileControl
             ],
             'revoke-all-oauth-connections' => [
                 'class' => BackendAction::class,
-                'name' => 'Отозвать все OAuth-токены',
+                'name' => 'Отозвать все OAuth-подключения',
                 'permissionNames' => [],
                 'callback' => [$this, 'actionRevokeAllOauthConnections'],
                 'isVisible' => false,
@@ -78,7 +78,7 @@ class AdminProfileController extends \skeeks\cms\controllers\AdminProfileControl
         $count = $this->connectionService()->revokeAll(Yii::$app->user->id);
         Yii::$app->session->setFlash(
             $count > 0 ? 'success' : 'info',
-            $count > 0 ? 'Все OAuth-токены отозваны.' : 'Активных OAuth-подключений нет.'
+            $count > 0 ? 'Все OAuth-подключения отозваны.' : 'Активных OAuth-подключений нет.'
         );
         return $this->redirect(['/cms/admin-profile/connected-apps']);
     }

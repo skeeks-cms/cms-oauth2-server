@@ -17,9 +17,9 @@ use yii\helpers\Html;
         <?php if ($connections) : ?>
             <?= Html::beginForm(['/cms/admin-profile/revoke-all-oauth-connections'], 'post', [
                 'class' => 'mt-2',
-                'onsubmit' => "return confirm('Отозвать все OAuth-токены? Все приложения потеряют доступ и потребуют повторной авторизации.');",
+                'onsubmit' => "return confirm('Отозвать все OAuth-подключения? Все приложения потеряют доступ и потребуют повторной авторизации.');",
             ]) ?>
-                <?= Html::submitButton('Отозвать все OAuth-токены', ['class' => 'btn btn-outline-danger']) ?>
+                <?= Html::submitButton('Отозвать все подключения', ['class' => 'btn btn-outline-danger']) ?>
             <?= Html::endForm() ?>
         <?php endif; ?>
     </div>
@@ -36,9 +36,24 @@ use yii\helpers\Html;
                     <div class="pr-3">
                         <h4 class="mb-1"><?= Html::encode($client->name ?: 'OAuth-приложение') ?></h4>
                         <div class="text-muted mb-2">
-                            Последняя авторизация: <?= Yii::$app->formatter->asDatetime($connection['last_authorized_at']) ?>
-                            · Активных токенов: <?= (int)$connection['token_count'] ?>
-                            · Доступ до: <?= Yii::$app->formatter->asDatetime($connection['expires_at']) ?>
+                            Последнее обновление доступа: <?= Yii::$app->formatter->asDatetime($connection['last_issued_at']) ?>
+                            · Активных сессий: <?= (int)$connection['session_count'] ?>
+                        </div>
+
+                        <div class="small text-muted mb-2">
+                            <?php if ($connection['last_used_at']) : ?>
+                                Последнее использование: <?= Yii::$app->formatter->asDatetime($connection['last_used_at']) ?> ·
+                            <?php endif; ?>
+                            <?php if ($connection['access_expires_at']) : ?>
+                                Access token до: <?= Yii::$app->formatter->asDatetime($connection['access_expires_at']) ?>
+                            <?php else : ?>
+                                Access token истёк
+                            <?php endif; ?>
+                            <?php if ($connection['refresh_expires_at']) : ?>
+                                · Автообновление до: <?= Yii::$app->formatter->asDatetime($connection['refresh_expires_at']) ?>
+                            <?php else : ?>
+                                · Автообновление недоступно
+                            <?php endif; ?>
                         </div>
 
                         <div class="mb-2">

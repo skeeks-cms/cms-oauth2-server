@@ -4,6 +4,7 @@ namespace skeeks\cms\oauth2\services;
 
 use skeeks\cms\oauth2\models\CmsOauthAccessToken;
 use skeeks\cms\oauth2\models\CmsOauthAuthorizationCode;
+use skeeks\cms\oauth2\models\CmsOauthConsent;
 use skeeks\cms\oauth2\models\CmsOauthRefreshToken;
 use Yii;
 
@@ -78,7 +79,36 @@ class OauthConnectionService
             }
         }
 
+        // A remembered consent lets the client connect again without the screen:
+        // it is a connection the user must be able to see and revoke even with no live token.
+        if (Yii::$app->get('oauth2Server')->supportsConsentMemory()) {
+            $consents = CmsOauthConsent::find()
+                ->with('client')
+                ->andWhere(['cms_user_id' => (int)$cmsUserId])
+                ->andWhere(['>', 'expires_at', time()])
+                ->all();
+            foreach ($consents as $consent) {
+                if (!$consent->client) {
+                    continue;
+                }
+                $clientId = (int)$consent->client_id;
+                $this->ensureConnection($connections, $clientId, $consent->client);
+                $connections[$clientId]['consent_expires_at'] = max($connections[$clientId]['consent_expires_at'], (int)$consent->expires_at);
+                $connections[$clientId]['last_issued_at'] = max($connections[$clientId]['last_issued_at'], (int)$consent->updated_at);
+                if (!$connections[$clientId]['scopes']) {
+                    $connections[$clientId]['scopes'] = $consent->getScopes();
+                }
+            }
+        }
+
+        $clients = new OauthClientService(['server' => Yii::$app->get('oauth2Server')]);
         foreach ($connections as &$connection) {
+            $hosts = [];
+            foreach ($connection['client']->getRedirectUris() as $uri) {
+                $target = $clients->describeRedirectUri($uri);
+                $hosts[$target['loopback'] ? 'приложение на компьютере' : $target['host']] = true;
+            }
+            $connection['targets'] = array_keys($hosts);
             $connection['session_count'] = count($connection['session_keys']);
             unset($connection['session_keys']);
         }
@@ -110,14 +140,19 @@ class OauthConnectionService
         $refreshWhere = $supportsRefresh ? ['cms_user_id' => (int)$cmsUserId, 'revoked_at' => null] : null;
         if ($refreshWhere !== null && $clientId !== null) { $refreshWhere['client_id'] = (int)$clientId; }
 
-        return CmsOauthAccessToken::getDb()->transaction(function () use ($tokenWhere, $codeWhere, $refreshWhere) {
+        $consentWhere = Yii::$app->get('oauth2Server')->supportsConsentMemory() ? ['cms_user_id' => (int)$cmsUserId] : null;
+        if ($consentWhere !== null && $clientId !== null) { $consentWhere['client_id'] = (int)$clientId; }
+
+        return CmsOauthAccessToken::getDb()->transaction(function () use ($tokenWhere, $codeWhere, $refreshWhere, $consentWhere) {
             $revokedAt = time();
+            // The remembered consent goes first: a revoked client must ask the user again.
+            $consentCount = $consentWhere === null ? 0 : CmsOauthConsent::deleteAll($consentWhere);
             $tokenCount = CmsOauthAccessToken::updateAll(['revoked_at' => $revokedAt], $tokenWhere);
             $refreshCount = $refreshWhere === null
                 ? 0
                 : CmsOauthRefreshToken::updateAll(['revoked_at' => $revokedAt], $refreshWhere);
             $codeCount = CmsOauthAuthorizationCode::updateAll(['used_at' => $revokedAt], $codeWhere);
-            return $tokenCount + $refreshCount + $codeCount;
+            return $tokenCount + $refreshCount + $codeCount + $consentCount;
         });
     }
 
@@ -136,6 +171,8 @@ class OauthConnectionService
             'last_used_at' => 0,
             'access_expires_at' => 0,
             'refresh_expires_at' => 0,
+            'consent_expires_at' => 0,
+            'targets' => [],
             'scopes' => [],
             'resources' => [],
         ];

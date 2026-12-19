@@ -1,7 +1,13 @@
 <?php
 
 use skeeks\cms\oauth2\models\CmsOauthClient;
+use skeeks\cms\oauth2\services\OauthClientService;
+use skeeks\cms\oauth2\services\OauthScopeDescriber;
 use yii\helpers\Html;
+
+$server = Yii::$app->get('oauth2Server');
+$describer = new OauthScopeDescriber($server->getScopeLabels());
+$clientService = new OauthClientService(['server' => $server]);
 
 /* @var $this yii\web\View */
 /* @var $connections array */
@@ -34,7 +40,13 @@ use yii\helpers\Html;
             <div class="card-body">
                 <div class="d-flex flex-wrap justify-content-between align-items-start">
                     <div class="pr-3">
-                        <h4 class="mb-1"><?= Html::encode($client->name ?: 'OAuth-приложение') ?></h4>
+                        <h4 class="mb-1"><?= Html::encode($clientService->normalizeName($client->name, 60) ?: 'OAuth-приложение') ?></h4>
+                        <?php if ($connection['targets']) : ?>
+                            <div class="mb-2">
+                                <strong>Ключ получает:</strong> <?= Html::encode(implode(', ', $connection['targets'])) ?>
+                                <span class="text-muted">· название прислало само приложение</span>
+                            </div>
+                        <?php endif; ?>
                         <div class="text-muted mb-2">
                             Последнее обновление доступа: <?= Yii::$app->formatter->asDatetime($connection['last_issued_at']) ?>
                             · Активных сессий: <?= (int)$connection['session_count'] ?>
@@ -45,14 +57,17 @@ use yii\helpers\Html;
                                 Последнее использование: <?= Yii::$app->formatter->asDatetime($connection['last_used_at']) ?> ·
                             <?php endif; ?>
                             <?php if ($connection['access_expires_at']) : ?>
-                                Access token до: <?= Yii::$app->formatter->asDatetime($connection['access_expires_at']) ?>
+                                Ключ действует до: <?= Yii::$app->formatter->asDatetime($connection['access_expires_at']) ?>
                             <?php else : ?>
-                                Access token истёк
+                                Действующего ключа нет
                             <?php endif; ?>
                             <?php if ($connection['refresh_expires_at']) : ?>
                                 · Автообновление до: <?= Yii::$app->formatter->asDatetime($connection['refresh_expires_at']) ?>
                             <?php else : ?>
                                 · Автообновление недоступно
+                            <?php endif; ?>
+                            <?php if ($connection['consent_expires_at']) : ?>
+                                · Повторное подключение без вопроса до: <?= Yii::$app->formatter->asDatetime($connection['consent_expires_at']) ?>
                             <?php endif; ?>
                         </div>
 
@@ -73,7 +88,15 @@ use yii\helpers\Html;
                         <?php if ($connection['scopes']) : ?>
                             <details class="small">
                                 <summary>Выданные разрешения (<?= count($connection['scopes']) ?>)</summary>
-                                <div class="mt-2 text-monospace"><?= Html::encode(implode(' ', $connection['scopes'])) ?></div>
+                                <?php foreach ($describer->describe($connection['scopes']) as $group) : ?>
+                                    <div class="mt-2">
+                                        <strong><?= Html::encode($group['title']) ?>:</strong>
+                                        <?= Html::encode(implode('; ', array_map(function ($item) {
+                                            $actions = array_column($item['actions'], 'title');
+                                            return $item['title'].($actions ? ' — '.implode(', ', $actions) : '');
+                                        }, $group['items']))) ?>
+                                    </div>
+                                <?php endforeach; ?>
                             </details>
                         <?php endif; ?>
                     </div>

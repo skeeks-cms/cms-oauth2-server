@@ -17,6 +17,36 @@ class Oauth2ServerComponent extends Component
     public $authorizationCodeLifetime = 300;
     public $resources = [];
 
+    /**
+     * @var int seconds a shown consent screen may be confirmed. The signed
+     * request of the screen is rejected after it and the screen is shown again.
+     */
+    public $consentRequestLifetime = 900;
+
+    /**
+     * @var int seconds a given consent is remembered for the same user, client,
+     * redirect URI, resource and not wider scopes; 0 asks every time.
+     * Remembered only for clients on this computer (loopback redirect URI):
+     * see AGENTS.md, "Consent".
+     */
+    public $consentLifetime = 7776000;
+
+    /** @var int registrations allowed from one address per hour; 0 turns the limit off */
+    public $registrationLimitPerIp = 30;
+
+    /** @var int registrations allowed on the site per day; 0 turns the limit off */
+    public $registrationLimitPerDay = 300;
+
+    /** @var int seconds after which a registered client that never received a token is removed; 0 keeps them */
+    public $unusedClientLifetime = 86400;
+
+    /**
+     * @var array display names of scopes for the consent screen and the profile,
+     * merged over config/scope-labels.php: `'<prefix>.<area>' => ['group' => ..., 'title' => ...]`.
+     * Presentation only: never used to validate or grant a scope.
+     */
+    public $scopeLabels = [];
+
     public function getIssuer(): string
     {
         return rtrim(\Yii::$app->request->hostInfo, '/').'/'.ltrim($this->issuerPath, '/');
@@ -92,6 +122,21 @@ class Oauth2ServerComponent extends Component
         } catch (\Throwable $e) {
             return false;
         }
+    }
+
+    public function supportsConsentMemory(): bool
+    {
+        try {
+            return (int)$this->consentLifetime > 0
+                && CmsOauthAccessToken::getDb()->getTableSchema('cms_oauth_consent', true) !== null;
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    public function getScopeLabels(): array
+    {
+        return array_merge((array)require __DIR__.'/config/scope-labels.php', (array)$this->scopeLabels);
     }
 
     public function normalizeResource($resource): string

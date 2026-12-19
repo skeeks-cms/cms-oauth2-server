@@ -6,6 +6,9 @@ use skeeks\cms\base\Controller;
 use skeeks\cms\oauth2\models\CmsOauthAuthorizationCode;
 use skeeks\cms\oauth2\models\CmsOauthClient;
 use skeeks\cms\oauth2\Oauth2ServerComponent;
+use skeeks\cms\oauth2\services\OauthClientService;
+use skeeks\cms\oauth2\services\OauthConsentService;
+use skeeks\cms\oauth2\services\OauthScopeDescriber;
 use skeeks\cms\oauth2\services\OauthTokenService;
 use Yii;
 use yii\filters\AccessControl;
@@ -13,6 +16,7 @@ use yii\filters\VerbFilter;
 use yii\helpers\Json;
 use yii\helpers\Url;
 use yii\web\BadRequestHttpException;
+use yii\web\ForbiddenHttpException;
 use yii\web\Response;
 use yii\web\UnauthorizedHttpException;
 
@@ -27,12 +31,30 @@ class OauthController extends Controller
                 'class' => AccessControl::class,
                 'only' => ['authorize'],
                 'rules' => [['actions' => ['authorize'], 'allow' => true, 'roles' => ['@']]],
+                // A guest signs in and comes back to the consent screen with the same request,
+                // also when the session ended between the screen and its button.
+                'denyCallback' => function () {
+                    $user = Yii::$app->user;
+                    if (!$user->isGuest) {
+                        throw new ForbiddenHttpException('Access denied.');
+                    }
+                    $user->setReturnUrl(Yii::$app->request->url);
+                    return $user->loginRequired();
+                },
             ],
             'verbs' => [
                 'class' => VerbFilter::class,
-                'actions' => ['register' => ['post'], 'token' => ['post']],
+                'actions' => ['register' => ['post'], 'token' => ['post'], 'authorize' => ['get', 'post']],
             ],
         ];
+    }
+
+    public function beforeAction($action)
+    {
+        // The machine endpoints (register, token) are called without a browser session;
+        // the consent screen is a browser form and is confirmed only with a CSRF token.
+        $this->enableCsrfValidation = $action->id === 'authorize';
+        return parent::beforeAction($action);
     }
 
     public function actionAuthorizationServer($path = null)
@@ -72,14 +94,21 @@ class OauthController extends Controller
     public function actionRegister()
     {
         Yii::$app->response->format = Response::FORMAT_JSON;
-        Yii::$app->response->statusCode = 201;
+        $clients = $this->clientService();
+        $ip = Yii::$app->request->userIP;
+        $clients->assertRegistrationAllowed($ip);
+        $clients->cleanupUnused();
+
         $payload = $this->getJsonPayload();
         $redirectUris = array_values(array_filter((array)($payload['redirect_uris'] ?? [])));
         if (!$redirectUris) {
             throw new BadRequestHttpException('redirect_uris is required.');
         }
+        if (count($redirectUris) > OauthClientService::REDIRECT_URIS_MAX) {
+            throw new BadRequestHttpException('Too many redirect_uris.');
+        }
         foreach ($redirectUris as $redirectUri) {
-            if (!$this->isAllowedRedirectUri($redirectUri)) {
+            if (!$clients->isAllowedRedirectUri($redirectUri)) {
                 throw new BadRequestHttpException('Invalid redirect_uri.');
             }
         }
@@ -93,69 +122,97 @@ class OauthController extends Controller
         $secret = Yii::$app->security->generateRandomString(48);
         $client = new CmsOauthClient([
             'created_at' => time(), 'updated_at' => time(),
-            'client_id' => 'oauth_'.Yii::$app->security->generateRandomString(32),
+            'client_id' => OauthClientService::DYNAMIC_ID_PREFIX.Yii::$app->security->generateRandomString(32),
             'secret_hash' => password_hash($secret, PASSWORD_DEFAULT),
-            'name' => (string)($payload['client_name'] ?? 'OAuth Client'),
+            // The name is whatever the client says about itself: stored as one bounded line of text.
+            'name' => $clients->normalizeName($payload['client_name'] ?? '') ?: 'OAuth Client',
             'redirect_uris' => Json::encode($redirectUris),
             'scopes' => Json::encode($scopes),
             'scope_mode' => $hasExplicitScope ? CmsOauthClient::SCOPE_MODE_FIXED : CmsOauthClient::SCOPE_MODE_DYNAMIC,
             'is_active' => 1,
         ]);
+        if ($ip && $client->hasAttribute('registered_ip')) {
+            $client->setAttribute('registered_ip', mb_substr((string)$ip, 0, 45));
+        }
         if (!$client->save()) {
             throw new BadRequestHttpException('Failed to register OAuth client: '.$this->errors($client));
         }
+        Yii::$app->response->statusCode = 201;
         $grantTypes = ['authorization_code'];
         if ($this->server()->supportsRefreshTokens()) { $grantTypes[] = 'refresh_token'; }
         return [
             'client_id' => $client->client_id, 'client_secret' => $secret,
             'client_id_issued_at' => time(), 'client_secret_expires_at' => 0,
+            'client_name' => $client->name,
             'redirect_uris' => $redirectUris, 'grant_types' => $grantTypes,
             'response_types' => ['code'], 'scope' => implode(' ', $scopes),
             'token_endpoint_auth_method' => 'client_secret_basic',
         ];
     }
 
-    public function actionAuthorize($response_type, $client_id, $redirect_uri = null, $scope = '', $state = null, $code_challenge = null, $code_challenge_method = 'S256', $resource = null)
+    /**
+     * The consent screen and its decision.
+     *
+     * GET never issues a code for a new consent: it validates the request and
+     * shows who asks, where the key goes and what is asked. The code is issued
+     * by the POST of the "allow" button, from the signed request of that screen
+     * and with a CSRF token. A consent remembered for the same client on the
+     * user's computer is the only case answered without the screen.
+     */
+    public function actionAuthorize()
     {
-        if ($response_type !== 'code') {
-            throw new BadRequestHttpException('Only response_type=code is supported.');
-        }
-        $client = CmsOauthClient::findActiveByClientId($client_id);
-        if (!$client) {
-            throw new BadRequestHttpException('Unknown OAuth client.');
-        }
-        $redirectUris = $client->getRedirectUris();
-        $redirectUri = $redirect_uri ?: reset($redirectUris);
-        if (!$redirectUri || !$client->allowsRedirectUri($redirectUri) || !$this->isAllowedRedirectUri($redirectUri)) {
-            throw new BadRequestHttpException('Invalid redirect_uri.');
-        }
-        try {
-            $resourceConfig = $this->server()->getResource($resource);
-        } catch (\Exception $e) {
-            throw new BadRequestHttpException($e->getMessage());
-        }
-        $scopes = $this->server()->normalizeScopes($scope ?: $resourceConfig['scopes']);
-        if (!$client->allowsScopes($scopes, $this->server()->getScopesSupported()) || !$this->server()->validateScopes($scopes, $resourceConfig['scopes'])) {
-            throw new BadRequestHttpException('Invalid scope for this client or resource.');
-        }
-        if (!$code_challenge || $code_challenge_method !== 'S256') {
-            throw new BadRequestHttpException('PKCE code_challenge with S256 is required.');
+        $this->sendConsentHeaders();
+        $this->denyImpersonatedLogin();
+        $request = Yii::$app->request;
+        $userId = (int)Yii::$app->user->id;
+        $consents = $this->consentService();
+
+        if ($request->isPost) {
+            $signed = $consents->read($request->post('consent_request'), $userId);
+            if ($signed === null) {
+                throw new BadRequestHttpException('The consent request is invalid. Start the authorization again from the application.');
+            }
+            $authorization = $signed['request'];
+            // The address of the form repeats the request that was shown; it must still be that request.
+            foreach ($this->readAuthorizationQuery() as $name => $value) {
+                if ($value !== null && $this->comparable($name, $value) !== $this->comparable($name, $authorization[$name === 'scope' ? 'scopes' : $name])) {
+                    throw new BadRequestHttpException('The consent request does not match the authorization request.');
+                }
+            }
+            list($client, $authorization) = $this->validateAuthorization($authorization);
+            if ($signed['expired']) {
+                return $this->renderConsent($client, $authorization, 'Страница была открыта слишком долго. Проверьте запрос и подтвердите ещё раз.');
+            }
+            if ((string)$request->post('decision') !== 'allow') {
+                return $this->redirect($this->appendQuery($authorization['redirect_uri'], array_filter([
+                    'error' => 'access_denied',
+                    'error_description' => 'The user denied the request.',
+                    'state' => $authorization['state'],
+                ], function ($value) { return $value !== null; })), 303);
+            }
+            $consents->remember($userId, $client, $authorization);
+            return $this->issueCode($client, $authorization, 303);
         }
 
-        $plainCode = Yii::$app->security->generateRandomString(64);
-        $code = new CmsOauthAuthorizationCode([
-            'created_at' => time(), 'client_id' => $client->id, 'cms_user_id' => Yii::$app->user->id,
-            'code_hash' => CmsOauthAuthorizationCode::hashCode($plainCode), 'redirect_uri' => $redirectUri,
-            'scopes' => Json::encode($scopes), 'resource' => $resourceConfig['uri'],
-            'code_challenge' => $code_challenge, 'code_challenge_method' => 'S256',
-            'expires_at' => time() + $this->server()->authorizationCodeLifetime,
-        ]);
-        if (!$code->save()) {
-            throw new BadRequestHttpException('Failed to create authorization code: '.$this->errors($code));
+        $query = $this->readAuthorizationQuery();
+        if ($request->get('response_type') !== 'code') {
+            throw new BadRequestHttpException('Only response_type=code is supported.');
         }
-        $params = ['code' => $plainCode];
-        if ($state !== null) { $params['state'] = $state; }
-        return $this->redirect($this->appendQuery($redirectUri, $params));
+        if ((string)$request->get('code_challenge_method', 'S256') !== 'S256') {
+            throw new BadRequestHttpException('PKCE code_challenge with S256 is required.');
+        }
+        list($client, $authorization) = $this->validateAuthorization([
+            'client_id' => $query['client_id'],
+            'redirect_uri' => $query['redirect_uri'],
+            'resource' => $query['resource'],
+            'scopes' => $query['scope'] === null ? null : $this->server()->normalizeScopes($query['scope']),
+            'code_challenge' => $query['code_challenge'],
+            'state' => $query['state'],
+        ]);
+        if ($consents->isRemembered($userId, $client, $authorization)) {
+            return $this->issueCode($client, $authorization, 302);
+        }
+        return $this->renderConsent($client, $authorization);
     }
 
     public function actionToken()
@@ -205,6 +262,154 @@ class OauthController extends Controller
         return $this->tokenService()->exchangeAuthorizationCode($client, $authCode, $resource);
     }
 
+    /**
+     * Checks an authorization request against the client and the server, at the
+     * screen and again at its confirmation (a client may be switched off meanwhile).
+     *
+     * @return array `[CmsOauthClient, canonical request]`
+     */
+    protected function validateAuthorization(array $authorization): array
+    {
+        $client = CmsOauthClient::findActiveByClientId((string)($authorization['client_id'] ?? ''));
+        if (!$client) {
+            throw new BadRequestHttpException('Unknown OAuth client.');
+        }
+        // Redirect URIs are fixed at registration and compared as exact strings.
+        $redirectUris = $client->getRedirectUris();
+        $redirectUri = (string)($authorization['redirect_uri'] ?? '') ?: (string)reset($redirectUris);
+        if ($redirectUri === '' || !$client->allowsRedirectUri($redirectUri) || !$this->clientService()->isAllowedRedirectUri($redirectUri)) {
+            throw new BadRequestHttpException('Invalid redirect_uri.');
+        }
+        try {
+            $resourceConfig = $this->server()->getResource($authorization['resource'] ?? null);
+        } catch (\Exception $e) {
+            throw new BadRequestHttpException($e->getMessage());
+        }
+        $scopes = $this->server()->normalizeScopes(($authorization['scopes'] ?? null) ?: $resourceConfig['scopes']);
+        if (!$scopes || !$client->allowsScopes($scopes, $this->server()->getScopesSupported()) || !$this->server()->validateScopes($scopes, $resourceConfig['scopes'])) {
+            throw new BadRequestHttpException('Invalid scope for this client or resource.');
+        }
+        $challenge = (string)($authorization['code_challenge'] ?? '');
+        if (!preg_match('/^[A-Za-z0-9\-._~]{43,128}$/', $challenge)) {
+            throw new BadRequestHttpException('PKCE code_challenge with S256 is required.');
+        }
+        $state = $authorization['state'] ?? null;
+        if ($state !== null && strlen((string)$state) > 2000) {
+            throw new BadRequestHttpException('Invalid state.');
+        }
+        return [$client, $this->consentService()->normalizeRequest([
+            'client_id' => $client->client_id,
+            'redirect_uri' => $redirectUri,
+            'resource' => $resourceConfig['uri'],
+            'scopes' => $scopes,
+            'code_challenge' => $challenge,
+            'state' => $state,
+        ])];
+    }
+
+    protected function issueCode(CmsOauthClient $client, array $authorization, int $statusCode)
+    {
+        $plainCode = Yii::$app->security->generateRandomString(64);
+        $code = new CmsOauthAuthorizationCode([
+            'created_at' => time(), 'client_id' => $client->id, 'cms_user_id' => Yii::$app->user->id,
+            'code_hash' => CmsOauthAuthorizationCode::hashCode($plainCode), 'redirect_uri' => $authorization['redirect_uri'],
+            'scopes' => Json::encode($authorization['scopes']), 'resource' => $authorization['resource'],
+            'code_challenge' => $authorization['code_challenge'], 'code_challenge_method' => 'S256',
+            'expires_at' => time() + $this->server()->authorizationCodeLifetime,
+        ]);
+        if (!$code->save()) {
+            throw new BadRequestHttpException('Failed to create authorization code: '.$this->errors($code));
+        }
+        $params = ['code' => $plainCode];
+        if ($authorization['state'] !== null) { $params['state'] = $authorization['state']; }
+        return $this->redirect($this->appendQuery($authorization['redirect_uri'], $params), $statusCode);
+    }
+
+    protected function renderConsent(CmsOauthClient $client, array $authorization, ?string $notice = null)
+    {
+        $server = $this->server();
+        $describer = new OauthScopeDescriber($server->getScopeLabels());
+        $nonce = Yii::$app->security->generateRandomString(24);
+        // Nothing but this page's own inline style and script may load or run, and nothing may frame it.
+        Yii::$app->response->headers->set('Content-Security-Policy',
+            "default-src 'none'; style-src 'nonce-{$nonce}'; script-src 'nonce-{$nonce}'; base-uri 'none'; frame-ancestors 'none'");
+        $site = Yii::$app->has('skeeks') && Yii::$app->skeeks->site ? Yii::$app->skeeks->site : null;
+        $html = $this->renderPartial('@skeeks/cms/oauth2/views/oauth/consent', [
+            'nonce' => $nonce,
+            'notice' => $notice,
+            'clientName' => $this->clientService()->normalizeName($client->name, 60) ?: 'Без названия',
+            'target' => $this->clientService()->describeRedirectUri($authorization['redirect_uri']),
+            'siteHost' => (string)Yii::$app->request->hostName,
+            'siteName' => $site ? (string)$site->name : '',
+            'user' => Yii::$app->user->identity,
+            'scopeGroups' => $describer->describe($authorization['scopes']),
+            'scopeSummary' => $describer->summary($authorization['scopes']),
+            'scopeCount' => count($authorization['scopes']),
+            'idleDays' => $server->supportsRefreshTokens()
+                ? (int)ceil($server->refreshTokenLifetime / 86400)
+                : (int)ceil($server->tokenLifetime / 86400),
+            'renewable' => $server->supportsRefreshTokens(),
+            'remembers' => $this->consentService()->canRemember($authorization),
+            'consentRequest' => $this->consentService()->sign($authorization, (int)Yii::$app->user->id),
+            'formAction' => Yii::$app->request->url,
+        ]);
+        // The page is the response content, not data: response handlers of the site that
+        // append counters and other markup to HTML data (cms-seo) leave it alone.
+        $response = Yii::$app->response;
+        $response->format = Response::FORMAT_HTML;
+        $response->data = null;
+        $response->content = $html;
+        return $response;
+    }
+
+    /** The authorization request as the query string gives it; null for an absent parameter. */
+    protected function readAuthorizationQuery(): array
+    {
+        $result = [];
+        foreach (['client_id', 'redirect_uri', 'resource', 'scope', 'code_challenge', 'state'] as $name) {
+            $value = Yii::$app->request->get($name);
+            $result[$name] = is_string($value) && ($value !== '' || $name === 'state') ? $value : null;
+        }
+        return $result;
+    }
+
+    protected function comparable(string $name, $value)
+    {
+        if ($name === 'scope') {
+            $scopes = is_array($value) ? $value : $this->server()->normalizeScopes($value);
+            sort($scopes, SORT_STRING);
+            return implode(' ', $scopes);
+        }
+        return $name === 'resource' ? rtrim((string)$value, '/') : (string)$value;
+    }
+
+    protected function sendConsentHeaders(): void
+    {
+        $headers = Yii::$app->response->headers;
+        $headers->set('X-Frame-Options', 'DENY');
+        $headers->set('Content-Security-Policy', "frame-ancestors 'none'");
+        $headers->set('Cache-Control', 'no-store');
+        $headers->set('Pragma', 'no-cache');
+        $headers->set('Referrer-Policy', 'no-referrer');
+        $headers->set('X-Content-Type-Options', 'nosniff');
+        $headers->set('X-Robots-Tag', 'noindex, nofollow');
+    }
+
+    /**
+     * A login on behalf of a user («Войти как пользователь») never gives an
+     * application access: the token would outlive that login. skeeks/cms denies
+     * this route by itself; the check here does not depend on its route list.
+     */
+    protected function denyImpersonatedLogin(): void
+    {
+        $impersonation = Yii::$app->has('impersonation') ? Yii::$app->get('impersonation') : null;
+        if ($impersonation && method_exists($impersonation, 'isActive') && $impersonation->isActive()) {
+            throw new ForbiddenHttpException('Это действие недоступно при входе от имени пользователя.');
+        }
+    }
+
+    protected function consentService(): OauthConsentService { return new OauthConsentService(['server' => $this->server()]); }
+    protected function clientService(): OauthClientService { return new OauthClientService(['server' => $this->server()]); }
     protected function server(): Oauth2ServerComponent { return Yii::$app->get('oauth2Server'); }
     protected function tokenService(): OauthTokenService { return new OauthTokenService(['server' => $this->server()]); }
     protected function getJsonPayload(): array
@@ -223,12 +428,5 @@ class OauthController extends Controller
         if (!$header || stripos($header, 'Basic ') !== 0) { return; }
         $decoded = base64_decode(substr($header, 6), true);
         if ($decoded !== false && strpos($decoded, ':') !== false) { list($clientId, $clientSecret) = explode(':', $decoded, 2); }
-    }
-
-    protected function isAllowedRedirectUri($uri): bool
-    {
-        $parts = parse_url((string)$uri);
-        if (!$parts || empty($parts['scheme']) || empty($parts['host'])) { return false; }
-        return $parts['scheme'] === 'https' || ($parts['scheme'] === 'http' && in_array($parts['host'], ['127.0.0.1', 'localhost'], true));
     }
 }

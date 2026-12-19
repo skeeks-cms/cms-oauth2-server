@@ -33,6 +33,93 @@ CSRF protection and scope every update by `cms_user_id`; users must never be
 able to inspect or revoke another user's tokens. Revoking a connection must
 also consume that user's outstanding authorization codes for the same client.
 
+## Consent
+
+Client registration is open on purpose (MCP clients register themselves), so a
+registered client proves nothing about who it is. What protects a signed-in
+user is the consent screen of `OauthController::actionAuthorize`:
+
+- GET validates the request and shows the screen; it never issues a code for
+  a new consent. The code is issued only by the POST of the "allow" button,
+  with CSRF validation (`beforeAction` turns it on for `authorize` only; the
+  machine endpoints `register` and `token` stay without it).
+- The screen carries the whole authorization request as a value signed with
+  a key derived from `request.cookieValidationKey` and bound to the user and
+  the time (`OauthConsentService::sign()` / `read()`). The code is issued from
+  that value, never from the parameters of the POST; the query string of the
+  form must still match it. The request is validated again at the
+  confirmation (the client may be switched off meanwhile). The value is not
+  single-use: a repeated POST needs the same browser session and its CSRF
+  token and can only send another code to the address that was shown.
+- Anything but `decision=allow` is a refusal: `error=access_denied` with the
+  `state` goes to the redirect URI.
+- The screen shows the host of the redirect URI as the main fact ("where the
+  key goes"), the client name as an unverified label, the site, the user, the
+  scopes in words and the term. A loopback redirect URI is shown as "an
+  application on this computer".
+- The page is standalone (`views/oauth/consent.php`): no layout, asset
+  bundles, widgets or counters; it is returned as the response `content`, so
+  response handlers that append markup to HTML data leave it alone. Headers:
+  `X-Frame-Options: DENY`, a Content-Security-Policy with `default-src 'none'`,
+  `frame-ancestors 'none'` and a nonce for its one inline style and script,
+  `Cache-Control: no-store`, `Referrer-Policy: no-referrer`. Do not move it
+  into a site or cabinet layout and do not add outside resources.
+- A guest is sent to sign in and returns to the same request (GET and POST).
+- A login on behalf of a user («Войти как пользователь») never reaches the
+  screen: `skeeks/cms` denies the route `cms/oauth/authorize`, and the
+  controller checks `impersonation->isActive()` itself. Keep both the screen
+  and its confirmation on the action `authorize`: a new action id would fall
+  out of that route list.
+
+### Remembered consent
+
+A given consent is remembered (`cms_oauth_consent`, `consentLifetime`, 90 days)
+only for a client whose redirect URI is loopback (`http://127.0.0.1` or
+`http://localhost`), and only for the same user, client, redirect URI,
+resource and not wider scopes. Such a repeated request is answered without
+the screen.
+
+A client with a web redirect URI is asked every time. Reason: a web client
+may be one registration shared by many users of a service; a silent answer
+would let another user of that service start a flow and get the victim's code
+delivered to the service under the attacker's session. A loopback code
+reaches only the victim's own computer and is useless without the client
+secret and the PKCE verifier, which the author of a link does not have.
+
+A known `client_id` cannot be reused with another address: redirect URIs are
+fixed at registration and compared as exact strings.
+
+Revoking a connection deletes its remembered consent. The connection list of
+the profile also shows a remembered consent that has no live token.
+
+### Registration limits
+
+`OauthClientService`: at most `registrationLimitPerIp` registrations per hour
+from one address (`cms_oauth_client.registered_ip`) and
+`registrationLimitPerDay` per day on the site (HTTP 429); a client name is
+stored as one bounded line of text; redirect URIs with user info or a
+fragment are refused. Every registration also removes dynamically registered
+clients (`client_id` starting with `oauth_`) older than `unusedClientLifetime`
+that never received a token. Clients of other packages use other prefixes and
+are never cleaned up.
+
+### Tokens issued without the screen
+
+Packages that issue access by their own server code write token rows
+directly and do not pass through `authorize`: `skeeks/cms-ai-service`
+(`RunCredentials`, client `skeeks-ai-service` without redirect URIs) and
+`skeeks/cms-quick-sites` (`AgentKeys`, switched-off clients `qs-agent-*`).
+Token validation does not look at consents, so these paths are not affected.
+Neither client can open the screen: one has no redirect URI, the other is
+not active.
+
+### Scope names
+
+`config/scope-labels.php` gives display names of scopes for the screen and
+the profile; `oauth2Server.scopeLabels` adds or replaces them. This list is
+presentation only: it never validates or grants a scope, and a scope without
+a name is shown by its technical name, never hidden.
+
 ## Invariants
 
 - Do not hardcode `/cms/mcp`, MCP tool names or MCP scopes in OAuth classes.
@@ -63,6 +150,12 @@ also consume that user's outstanding authorization codes for the same client.
   outstanding authorization codes in one transaction.
 - Keep OAuth controllers, models and migrations out of `skeeks/cms`.
 - Preserve historical migration class names already present in migration history.
+- Never issue an authorization code in answer to GET unless a remembered
+  consent covers the request; never remember a consent for a web redirect URI.
+- Never take the client, redirect URI, scopes, resource or PKCE challenge of a
+  confirmation from POST parameters: only from the signed request.
+- The code that works before its migration: `supportsConsentMemory()` and
+  `hasAttribute('registered_ip')` guard everything the consent migration adds.
 - Do not add `.idea/` to Git.
 
 ## Verification
@@ -72,5 +165,11 @@ also consume that user's outstanding authorization codes for the same client.
 - Verify dynamic registration rejects unsafe redirect URIs and unknown scopes.
 - Verify omitted-scope clients can reauthorize for newly registered resource
   scopes and explicit-scope clients cannot.
+- Run `php tests/consent.php <vendor/autoload.php>`: the controller, services
+  and view on a private SQLite database (121 checks).
+- On a local stand with `skeeks/cms-mcp` run `php tests/consent-http.php`
+  (see its header; 58 checks): the screen, the full exchange, REST and MCP
+  calls, refresh, revocation from the profile. Never against production.
+- Check the migration up → down → up on MariaDB (SQLite cannot drop a column).
 - Validate Composer JSON and PHP syntax when a PHP runtime is available.
 - Use `ast-index` before raw search for SkeekS vendor symbols.

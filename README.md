@@ -15,6 +15,32 @@ then persists the returned refresh token in its operating-system credential
 store. Every successful refresh returns a replacement refresh token; the old
 value must be discarded immediately.
 
+## Consent screen
+
+A signed-in user who opens an authorization link sees a consent screen: which
+address will receive the access key, what the application calls itself (an
+unverified label), the site and the user, the requested rights in words and
+the term. The authorization code is issued only after the user presses
+"Разрешить" (a POST with a CSRF token and a signed copy of the request);
+"Отказать" returns `error=access_denied` to the client. A link alone never
+gives access.
+
+A consent is remembered for 90 days only for an application on the user's own
+computer (loopback redirect URI), for the same client, user, redirect URI,
+resource and not wider rights. Applications that return to a web address are
+asked every time. A user sees and revokes connections in the profile,
+"Подключённые приложения"; a revocation works at once and forgets the consent.
+
+Client registration stays open and is limited: 30 registrations per hour from
+one address, 300 per day on a site; clients that never received a token are
+removed after a day. Settings of the `oauth2Server` component:
+`consentLifetime`, `consentRequestLifetime`, `registrationLimitPerIp`,
+`registrationLimitPerDay`, `unusedClientLifetime`, `scopeLabels`.
+
+After updating the package run the site migrations (`cms/migrate`). Until
+they run the screen already works; only remembering a consent and the
+per-address registration limit wait for the migration.
+
 The package is transport-neutral. Consumers such as `skeeks/cms-mcp` register
 their resources and scopes through the `oauth2Server.resources` configuration.
 

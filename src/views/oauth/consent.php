@@ -23,12 +23,14 @@
  * @var bool $remembers
  * @var string $consentRequest
  * @var string $formAction
+ * @var array|null $ownApp   the short screen of an own application (services\OauthOwnAppService::match), null — the strict screen
  */
 
 use yii\helpers\Html;
 
 $request = Yii::$app->request;
 $userName = trim((string)($user->displayName ?? ''));
+$userEmail = trim((string)($user->email ?? ''));
 $userLogin = trim((string)($user->email ?? '')) ?: trim((string)($user->username ?? ''));
 if ($userName === '') {
     $userName = $userLogin;
@@ -48,7 +50,7 @@ $plural = function (int $n, string $one, string $few, string $many): string {
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex, nofollow">
     <meta name="referrer" content="no-referrer">
-    <title>Доступ для приложения — <?= Html::encode($siteHost) ?></title>
+    <title><?= Html::encode($ownApp ? $ownApp['title'] : 'Доступ для приложения') ?> — <?= Html::encode($siteHost) ?></title>
     <script nonce="<?= Html::encode($nonce) ?>">
         (function (root) {
             // The same stored choice as the cabinets; the system preference only when nothing is stored.
@@ -120,6 +122,13 @@ $plural = function (int $n, string $one, string $few, string $many): string {
         .sx-oauth-scope__actions { display: flex; flex-wrap: wrap; gap: 4px; }
         .sx-oauth-tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; line-height: 1.6; white-space: nowrap; background: var(--sx-oauth-read-bg); color: var(--sx-oauth-read-text); }
         .sx-oauth-tag--changes { background: var(--sx-oauth-change-bg); color: var(--sx-oauth-change-text); }
+        .sx-oauth-own { display: grid; gap: 14px; padding: 16px 18px; border-radius: 12px; background: var(--sx-oauth-soft); border: 1px solid var(--sx-oauth-border); }
+        .sx-oauth-own__row { min-width: 0; }
+        .sx-oauth-own__text { display: grid; gap: 10px; }
+        .sx-oauth-own__text p { margin: 0; }
+        .sx-oauth-own__note { color: var(--sx-oauth-muted); font-size: 14px; }
+        .sx-oauth-link { appearance: none; margin: 6px 0 0; padding: 0; border: 0; background: none; color: var(--sx-oauth-accent); font: inherit; font-size: 14px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; text-align: left; }
+        .sx-oauth-link:focus-visible { outline: 3px solid var(--sx-oauth-accent); outline-offset: 2px; border-radius: 4px; }
         .sx-oauth-consent__term { margin: 0; font-size: 14px; color: var(--sx-oauth-muted); }
         .sx-oauth-consent__term a { color: inherit; }
         .sx-oauth-consent__footer { position: sticky; bottom: 0; padding: 16px 28px 22px; background: var(--sx-oauth-surface); border-top: 1px solid var(--sx-oauth-border); margin-top: 18px; border-radius: 0 0 16px 16px; }
@@ -143,7 +152,7 @@ $plural = function (int $n, string $one, string $few, string $many): string {
 <main class="sx-oauth-consent">
     <header class="sx-oauth-consent__header">
         <p class="sx-oauth-consent__site"><?= Html::encode($siteName !== '' && $siteName !== $siteHost ? $siteName.' · '.$siteHost : $siteHost) ?></p>
-        <h1 class="sx-oauth-consent__title">Разрешить приложению работать от вашего имени?</h1>
+        <h1 class="sx-oauth-consent__title"><?= $ownApp ? Html::encode($ownApp['title']) : 'Разрешить приложению работать от вашего имени?' ?></h1>
     </header>
 
     <form method="post" action="<?= Html::encode($formAction) ?>" autocomplete="off">
@@ -155,6 +164,34 @@ $plural = function (int $n, string $one, string $few, string $many): string {
                 <p class="sx-oauth-consent__notice"><?= Html::encode($notice) ?></p>
             <?php endif; ?>
 
+            <?php if ($ownApp): ?>
+            <section class="sx-oauth-own">
+                <div class="sx-oauth-own__row">
+                    <p class="sx-oauth-consent__label">Вы входите как</p>
+                    <p class="sx-oauth-consent__value"><?= Html::encode($userName) ?></p>
+                    <?php /* Only an address the person knows as theirs: a login made by the system says nothing to them. */ ?>
+                    <?php if ($userEmail !== '' && $userEmail !== $userName): ?>
+                        <p class="sx-oauth-consent__hint"><?= Html::encode($userEmail) ?></p>
+                    <?php endif; ?>
+                    <button type="submit" form="sx-oauth-switch" name="decision" value="switch" class="sx-oauth-link">Войти под другой учётной записью</button>
+                </div>
+                <div class="sx-oauth-own__row">
+                    <p class="sx-oauth-consent__label">Сайт</p>
+                    <p class="sx-oauth-consent__value"><?= Html::encode($ownApp['site']) ?></p>
+                </div>
+            </section>
+            <section class="sx-oauth-own__text">
+                <?php foreach ($ownApp['access'] as $line): ?>
+                    <p><?= Html::encode($line) ?></p>
+                <?php endforeach; ?>
+                <?php foreach ($ownApp['notes'] as $line): ?>
+                    <p class="sx-oauth-own__note"><?= Html::encode($line) ?></p>
+                <?php endforeach; ?>
+            </section>
+            <?php if ($ownApp['revoke'] !== ''): ?>
+                <p class="sx-oauth-consent__term"><?= Html::encode($ownApp['revoke']) ?></p>
+            <?php endif; ?>
+            <?php else: ?>
             <section class="sx-oauth-consent__target">
                 <p class="sx-oauth-consent__label">Куда уйдёт ключ доступа</p>
                 <?php if ($target['loopback']): ?>
@@ -223,15 +260,23 @@ $plural = function (int $n, string $one, string $few, string $many): string {
                     Повторное подключение этой же программы с теми же правами пройдёт без этого вопроса.
                 <?php endif; ?>
             </p>
+            <?php endif; ?>
         </div>
 
         <footer class="sx-oauth-consent__footer">
             <div class="sx-oauth-consent__actions">
-                <button type="submit" name="decision" value="deny" class="sx-oauth-button">Отказать</button>
-                <button type="submit" name="decision" value="allow" class="sx-oauth-button sx-oauth-button--primary">Разрешить</button>
+                <button type="submit" name="decision" value="deny" class="sx-oauth-button"><?= $ownApp ? 'Отмена' : 'Отказать' ?></button>
+                <button type="submit" name="decision" value="allow" class="sx-oauth-button sx-oauth-button--primary"><?= $ownApp ? 'Продолжить' : 'Разрешить' ?></button>
             </div>
         </footer>
     </form>
+    <?php if ($ownApp): ?>
+        <?php /* A form of its own, after the main one: the button "another account" is never what Enter presses. The decision is the button's own value: a hidden field would be sent by a client that copies the hidden fields of the page. */ ?>
+        <form method="post" action="<?= Html::encode($formAction) ?>" id="sx-oauth-switch" autocomplete="off">
+            <?= Html::hiddenInput($request->csrfParam, $request->getCsrfToken()) ?>
+            <?= Html::hiddenInput('consent_request', $consentRequest) ?>
+        </form>
+    <?php endif; ?>
 </main>
 </body>
 </html>

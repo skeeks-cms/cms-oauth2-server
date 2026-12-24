@@ -96,6 +96,58 @@ fixed at registration and compared as exact strings.
 Revoking a connection deletes its remembered consent. The connection list of
 the profile also shows a remembered consent that has no live token.
 
+### Own applications
+
+An application the owner of the installation made and declared is shown a
+short consent screen in its own words (`OauthOwnAppService`, the branch
+`$ownApp` of `views/oauth/consent.php`) instead of the screen for unknown
+self-registered applications.
+
+```php
+'oauth2Server' => ['ownApps' => ['<client_id>' => [
+    'title' => 'Войти в …',                 // the heading and the page title
+    'access' => ['Сайт {site} получит …'],  // what the application gets; required
+    'notes' => ['…'],                       // who else sees it and the like
+    'revoke' => '…',                        // how a person ends the access
+    'redirectUris' => ['https://…/return'], // exact strings
+    'resource' => '<resource id>',          // a key of `resources`, or its URI
+    'scopes' => ['…'],                      // all of them must be scopes of that resource
+    'allowLocalHttp' => false,              // true only on a development stand
+]]],
+```
+
+- Only this configuration makes an application own, by its `client_id`.
+  Nothing a client sends at registration or in a request does, and nothing
+  stored with the client in the database does: its name, scopes and redirect
+  URIs are not read to decide it. A `client_id` that starts with the prefix of
+  self-registered clients is never own, even when it is listed.
+- The short screen is shown only when everything matches: the `client_id`,
+  the redirect URI is one of `redirectUris` as an exact string and is https
+  (http on `localhost`/`127.0.0.1` only with `allowLocalHttp`), the resource
+  is the declared one and every requested scope is declared. One mismatch, a
+  missing title or missing words about the access — the strict screen, never
+  an error.
+- The server itself always shows the address of the site (the host of the
+  redirect URI, with an unusual port) and the account; the words come from
+  the configuration with the marks `{site}` and `{server}` and are plain
+  text. The package knows no application by name: the consumer package
+  declares the words next to its `resources` and is responsible for every
+  sentence being true.
+- It changes the words only. GET issues nothing, the code comes from the
+  signed request by POST with CSRF, the headers, PKCE, the ban for a login on
+  behalf of a user and the rule of the remembered consent are those of every
+  client: an own application with a web address is asked at every sign-in.
+- "Войти под другой учётной записью" is a decision of the screen
+  (`decision=switch`): POST with CSRF and the signed request of the person,
+  never a link. It ends the login and sends the browser to the sign-in page
+  (`for=app`); the return address is the same authorization request, built by
+  the server from the signed value, so there is nothing to redirect elsewhere.
+  The new account passes every check from the start. The decision is the
+  value of the pressed button; no hidden field carries a decision, because
+  clients and tests copy the hidden fields of the page.
+- A consumer that adds `ownApps` needs a server that has the property
+  (1.0.5): an older server fails on an unknown property of the component.
+
 ### Registration limits
 
 `OauthClientService`: at most `registrationLimitPerIp` registrations per hour
@@ -160,6 +212,9 @@ a name is shown by its technical name, never hidden.
   confirmation from POST parameters: only from the signed request.
 - The code that works before its migration: `supportsConsentMemory()` and
   `hasAttribute('registered_ip')` guard everything the consent migration adds.
+- Never decide that an application is own from anything but `ownApps`; never
+  show the short screen when a part of the request is outside its declaration.
+- No hidden field of the consent page is named `decision`.
 - Do not add `.idea/` to Git.
 
 ## Verification
@@ -170,9 +225,10 @@ a name is shown by its technical name, never hidden.
 - Verify omitted-scope clients can reauthorize for newly registered resource
   scopes and explicit-scope clients cannot.
 - Run `php tests/consent.php <vendor/autoload.php>`: the controller, services
-  and view on a private SQLite database (121 checks).
+  and view on a private SQLite database (182 checks; section 15 — own
+  applications, each condition broken on purpose).
 - On a local stand with `skeeks/cms-mcp` run `php tests/consent-http.php`
-  (see its header; 58 checks): the screen, the full exchange, REST and MCP
+  (see its header; 59 checks): the screen, the full exchange, REST and MCP
   calls, refresh, revocation from the profile. Never against production.
 - Check the migration up → down → up on MariaDB (SQLite cannot drop a column).
 - Validate Composer JSON and PHP syntax when a PHP runtime is available.

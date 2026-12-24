@@ -124,6 +124,23 @@ class Oauth2ServerComponent extends Component
         }
     }
 
+    /**
+     * A registered resource by its id (the key in `resources`) or its URI; null when there is none.
+     */
+    public function findResource(string $idOrUri): ?array
+    {
+        if ($idOrUri === '') {
+            return null;
+        }
+        foreach ($this->resources as $id => $resource) {
+            $resource = $this->normalizeResourceConfig($id, $resource);
+            if ($resource['id'] === $idOrUri || $resource['uri'] === $this->normalizeResource($idOrUri)) {
+                return $resource;
+            }
+        }
+        return null;
+    }
+
     public function supportsConsentMemory(): bool
     {
         try {
@@ -133,6 +150,15 @@ class Oauth2ServerComponent extends Component
             return false;
         }
     }
+
+    /**
+     * @var array own applications of the installation, by `client_id`:
+     * `'<client_id>' => ['title' => ..., 'access' => [...], 'notes' => [...], 'revoke' => ...,
+     * 'redirectUris' => [...], 'resource' => '<resource id>', 'scopes' => [...], 'allowLocalHttp' => bool]`.
+     * A request inside what is declared here gets the short consent screen
+     * (services\OauthOwnAppService); nothing else makes an application own.
+     */
+    public $ownApps = [];
 
     public function getScopeLabels(): array
     {

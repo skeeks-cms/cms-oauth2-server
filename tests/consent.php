@@ -464,4 +464,155 @@ check($describer->summary(['cms.content.read', 'cms.task.read', 'cms.task.write'
 server()->scopeLabels = ['x.custom' => ['group' => 'Свои', 'title' => 'Своё право']];
 check((new OauthScopeDescriber(server()->getScopeLabels()))->describe(['x.custom.read'])[0]['items'][0]['title'] === 'Своё право', 'a site or a package adds its own names');
 
+// ---------------------------------------------------------------------------
+// 15. Own applications: the short screen only by the configuration of the server.
+// ---------------------------------------------------------------------------
+server()->scopeLabels = [];
+$ownRedirect = 'https://own.example/ai/return';
+$own = new CmsOauthClient(['client_id' => 'own-site', 'secret_hash' => password_hash('own-secret', PASSWORD_DEFAULT), 'name' => 'Свой сайт',
+    'redirect_uris' => json_encode([$ownRedirect, 'https://own.example/other', 'http://localhost:8085/ai/return']),
+    'scopes' => json_encode(['cms.content.read', 'cms.task.read']), 'scope_mode' => 'fixed', 'is_active' => 1, 'created_at' => time(), 'updated_at' => time()]);
+check($own->save(), 'the owner makes the client of an own application by a row');
+$ownClient = ['client_id' => 'own-site', 'client_secret' => 'own-secret'];
+$ownConfig = [
+    'title' => 'Войти в <b>Свой сервис</b>',
+    'access' => ['Сайт {site} получит доступ к вашим чатам.', 'К другим данным {server} доступа не будет.'],
+    'notes' => ['Сотрудники могут видеть переписку.'],
+    'revoke' => 'Закрыть доступ: «Выйти» на сайте {site}.',
+    'redirectUris' => [$ownRedirect],
+    'resource' => 'mcp',
+    'scopes' => ['cms.content.read'],
+];
+$ownQuery = function (array $extra = []) use ($ownClient, $ownRedirect, $challenge) {
+    return array_merge(authorizeQuery($ownClient, $ownRedirect, $challenge, ['resource' => MCP, 'scope' => 'cms.content.read']), $extra);
+};
+$isShort = function (array $response): bool {
+    return $response['status'] === 200 && strpos($response['body'], 'sx-oauth-own') !== false && strpos($response['body'], '>Продолжить<') !== false;
+};
+$isStrict = function (array $response): bool {
+    return $response['status'] === 200 && strpos($response['body'], 'оно не проверено') !== false && strpos($response['body'], 'Куда уйдёт ключ доступа') !== false
+        && strpos($response['body'], '>Разрешить<') !== false && strpos($response['body'], 'class="sx-oauth-own"') === false && strpos($response['body'], 'sx-oauth-switch') === false;
+};
+
+// Without the configuration the client is like any other.
+$plain = call($alice, 'authorize', 'GET', $ownQuery());
+check($isStrict($plain), 'an application without the configuration gets the strict screen');
+check(strpos($plain['body'], 'Свой сервис') === false, 'its words do not appear without the configuration');
+
+server()->ownApps = ['own-site' => $ownConfig];
+$before = codes();
+$short = call($alice, 'authorize', 'GET', $ownQuery());
+check($isShort($short) && !$isStrict($short), 'a declared own application gets the short screen');
+check(codes() === $before && $short['location'] === null, 'the short screen issues no code by GET');
+check(strpos($short['body'], 'Войти в &lt;b&gt;Свой сервис&lt;/b&gt;') !== false && strpos($short['body'], '<b>Свой') === false, 'the words of the configuration are text, escaped');
+check(strpos($short['body'], 'Сайт own.example получит доступ к вашим чатам.') !== false && strpos($short['body'], 'К другим данным site.test доступа не будет.') !== false, 'the marks {site} and {server} are filled by the server');
+check(preg_match('~<p class="sx-oauth-consent__label">Сайт</p>\s*<p class="sx-oauth-consent__value">own\.example</p>~u', $short['body']) === 1, 'the address of the site is shown by the server itself');
+check(strpos($short['body'], 'Сотрудник &lt;b&gt;10&lt;/b&gt;') !== false && strpos($short['body'], 'user10@site.test') !== false && strpos($short['body'], 'Войти под другой учётной записью') !== false, 'the account, its address and the way to another one are shown');
+check(strpos($short['body'], 'Сотрудники могут видеть переписку.') !== false && strpos($short['body'], 'Закрыть доступ: «Выйти» на сайте own.example.') !== false, 'the notes and the way to end the access are shown');
+check(strpos($short['body'], 'не проверено') === false && strpos($short['body'], 'Куда уйдёт ключ') === false && strpos($short['body'], 'изменять данные') === false && strpos($short['body'], 'Свой сайт') === false,
+    'the short screen has no words for unknown applications and never shows the name stored with the client');
+check(strpos($short['body'], '>Отмена<') !== false && strpos($short['body'], '>Отказать<') === false, 'the buttons are «Продолжить» and «Отмена»');
+check(preg_match('~<input[^>]+name="decision"~', $short['body']) === 0, 'no hidden field carries a decision: only a pressed button does');
+check(strpos($short['body'], 'value="deny"') < strpos($short['body'], 'value="allow"') && strpos($short['body'], 'id="sx-oauth-switch"') > strpos($short['body'], 'value="allow"'), 'Enter still refuses: the refusal is the first button of the form, the other account is another form');
+check($short['headers']->get('X-Frame-Options') === 'DENY' && strpos($short['headers']->get('Content-Security-Policy'), "default-src 'none'") !== false && strpos($short['headers']->get('Content-Security-Policy'), "frame-ancestors 'none'") !== false
+    && $short['headers']->get('Cache-Control') === 'no-store', 'the short screen keeps the headers of the strict one');
+check(!preg_match('~<[^>]+\s(src|href)\s*=~i', $short['body']) && preg_match_all('~<script(?![^>]*nonce=")~', $short['body']) === 0 && preg_match_all('~<[^>]+\son[a-z]+\s*=~i', $short['body']) === 0, 'the short screen loads nothing and has no inline handlers');
+$ownForm = ['_csrf' => csrf($alice), 'consent_request' => field($short['body'], 'consent_request')];
+check(call($alice, 'authorize', 'POST', $ownQuery(), ['consent_request' => $ownForm['consent_request'], 'decision' => 'allow'])['status'] === 400 && codes() === $before, 'the short screen needs CSRF too');
+Yii::$app->get('impersonation')->active = true;
+check(call($alice, 'authorize', 'GET', $ownQuery())['status'] === 403 && call($alice, 'authorize', 'POST', $ownQuery(), $ownForm + ['decision' => 'allow'])['status'] === 403 && codes() === $before, 'an own application gets nothing in a login on behalf of a user');
+Yii::$app->get('impersonation')->active = false;
+$ownDeny = call($alice, 'authorize', 'POST', $ownQuery(), $ownForm + ['decision' => 'deny']);
+check($ownDeny['status'] === 303 && (locationParams($ownDeny['location'])['error'] ?? '') === 'access_denied' && codes() === $before, '«Отмена» returns access_denied');
+$ownAllow = call($alice, 'authorize', 'POST', $ownQuery(), $ownForm + ['decision' => 'allow']);
+$ownCode = locationParams($ownAllow['location'])['code'] ?? '';
+check($ownAllow['status'] === 303 && strpos((string)$ownAllow['location'], $ownRedirect.'?') === 0 && $ownCode !== '', '«Продолжить» returns the code to the declared address');
+check(exchange($ownClient, $ownCode, $ownRedirect, str_repeat('b', 43), MCP)['status'] === 400, 'PKCE is checked for an own application');
+$ownTokens = exchange($ownClient, $ownCode, $ownRedirect, $verifier, MCP);
+$ownAccess = $ownTokens['status'] === 200 ? CmsOauthAccessToken::findActiveByToken($ownTokens['data']['access_token']) : null;
+check($ownAccess && $ownAccess->getScopes() === ['cms.content.read'] && $ownAccess->isForResource(MCP) && !$ownAccess->isForResource(REST), 'the key is of the declared resource and scope only');
+check((int)CmsOauthConsent::find()->andWhere(['client_id' => $own->id])->count() === 0 && $isShort(call($alice, 'authorize', 'GET', $ownQuery())), 'the consent of an own application is not remembered: the screen comes at every sign-in');
+
+// Each condition broken on purpose: the strict screen, never an error and never the short one.
+check($isStrict(call($alice, 'authorize', 'GET', $ownQuery(['redirect_uri' => 'https://own.example/other']))), 'the same client with a redirect URI that is registered but not declared gets the strict screen');
+check(call($alice, 'authorize', 'GET', $ownQuery(['redirect_uri' => 'https://evil.example/ai/return']))['status'] === 400, 'the same client with a redirect URI it never registered is refused');
+check($isStrict(call($alice, 'authorize', 'GET', $ownQuery(['scope' => 'cms.content.read cms.task.read', 'resource' => REST]))), 'an extra scope gets the strict screen');
+check($isStrict(call($alice, 'authorize', 'GET', $ownQuery(['resource' => REST]))), 'another resource gets the strict screen');
+// The same resource, one scope more than declared (the client itself may ask for both).
+server()->ownApps = ['own-site' => array_merge($ownConfig, ['resource' => 'rest'])];
+check($isShort(call($alice, 'authorize', 'GET', $ownQuery(['resource' => REST]))), 'sanity: the declared scope of that resource gets the short screen');
+check($isStrict(call($alice, 'authorize', 'GET', $ownQuery(['resource' => REST, 'scope' => 'cms.content.read cms.task.read']))), 'one scope more than declared gets the strict screen');
+server()->ownApps = ['own-site' => $ownConfig];
+$look = register(['client_name' => 'Войти в Свой сервис', 'redirect_uris' => [$ownRedirect], 'scope' => 'cms.content.read'])['data'];
+$lookScreen = call($alice, 'authorize', 'GET', array_merge($ownQuery(), ['client_id' => $look['client_id']]));
+check($isStrict($lookScreen) && strpos($lookScreen['body'], 'own.example') !== false, 'a self-registered client with the same name, address, resource and scope gets the strict screen');
+server()->ownApps = ['own-site' => $ownConfig, $look['client_id'] => $ownConfig];
+check($isStrict(call($alice, 'authorize', 'GET', array_merge($ownQuery(), ['client_id' => $look['client_id']]))), 'a self-registered client is not own even when its id is put into the configuration');
+check(register(['client_name' => 'x', 'client_id' => 'own-site', 'redirect_uris' => [$ownRedirect]])['data']['client_id'] !== 'own-site' && (int)CmsOauthClient::find()->andWhere(['client_id' => 'own-site'])->count() === 1, 'registration cannot take the id of an own application');
+foreach ([
+    'no title' => ['title' => ''],
+    'no words about the access' => ['access' => []],
+    'no declared redirect URI' => ['redirectUris' => []],
+    'a redirect URI declared in another letter case' => ['redirectUris' => ['https://OWN.example/ai/return']],
+    'no declared scope' => ['scopes' => []],
+    'another declared scope' => ['scopes' => ['cms.task.read']],
+    'a declared scope the resource does not have' => ['scopes' => ['cms.content.read', 'cms.task.read']],
+    'an unknown resource' => ['resource' => 'nothing'],
+    'no resource' => ['resource' => ''],
+] as $what => $change) {
+    server()->ownApps = ['own-site' => array_merge($ownConfig, $change)];
+    check($isStrict(call($alice, 'authorize', 'GET', $ownQuery())), 'a configuration with '.$what.' gives the strict screen');
+}
+server()->ownApps = ['own-site' => 'yes'];
+check($isStrict(call($alice, 'authorize', 'GET', $ownQuery())), 'a configuration that is not a description gives the strict screen');
+server()->ownApps = ['OWN-SITE' => $ownConfig];
+check($isStrict(call($alice, 'authorize', 'GET', $ownQuery())), 'the client id of the configuration is compared exactly');
+
+// http on this computer: only where the configuration allows it (a stand).
+$localOwn = 'http://localhost:8085/ai/return';
+server()->ownApps = ['own-site' => array_merge($ownConfig, ['redirectUris' => [$ownRedirect, $localOwn]])];
+check($isStrict(call($alice, 'authorize', 'GET', $ownQuery(['redirect_uri' => $localOwn]))), 'a declared http address of this computer is not own without allowLocalHttp');
+server()->ownApps = ['own-site' => array_merge($ownConfig, ['redirectUris' => [$ownRedirect, $localOwn], 'allowLocalHttp' => true])];
+$localShort = call($alice, 'authorize', 'GET', $ownQuery(['redirect_uri' => $localOwn]));
+check($isShort($localShort) && strpos($localShort['body'], 'Сайт localhost:8085 получит') !== false, 'a stand allows http on this computer');
+$ownService = new skeeks\cms\oauth2\services\OauthOwnAppService(['server' => server()]);
+$ownRequest = ['client_id' => 'own-site', 'redirect_uri' => $ownRedirect, 'resource' => MCP, 'scopes' => ['cms.content.read']];
+check($ownService->match($own, $ownRequest, 'site.test') !== null, 'sanity: the service accepts the declared request');
+foreach (['http://own.example/ai/return', 'https://user@own.example/ai/return', 'https://own.example/ai/return#x', 'ftp://own.example/ai/return', 'http://192.168.1.5/ai/return'] as $uri) {
+    server()->ownApps = ['own-site' => array_merge($ownConfig, ['redirectUris' => [$uri], 'allowLocalHttp' => true])];
+    check($ownService->match($own, ['redirect_uri' => $uri] + $ownRequest, 'site.test') === null, 'a declared address '.$uri.' is never own');
+}
+server()->ownApps = ['own-site' => $ownConfig];
+
+// «Войти под другой учётной записью».
+$before = codes();
+$switchScreen = call($alice, 'authorize', 'GET', $ownQuery(['state' => 'st-own']));
+$switchForm = ['_csrf' => csrf($alice), 'consent_request' => field($switchScreen['body'], 'consent_request'), 'decision' => 'switch'];
+call($alice, 'authorize', 'GET', $ownQuery(['decision' => 'switch']));
+Yii::$app->set('session', $alice);
+check($alice->get('__id') == 10, 'a link (GET) signs nobody out');
+check(call($alice, 'authorize', 'POST', $ownQuery(['state' => 'st-own']), ['consent_request' => $switchForm['consent_request'], 'decision' => 'switch'])['status'] === 400 && $alice->get('__id') == 10, 'another account without CSRF is refused');
+check(call($alice, 'authorize', 'POST', $ownQuery(['state' => 'st-own']), ['_csrf' => csrf($alice), 'decision' => 'switch'])['status'] === 400 && $alice->get('__id') == 10, 'another account without the signed request is refused');
+check(call($bob, 'authorize', 'POST', $ownQuery(['state' => 'st-own']), ['_csrf' => csrf($bob)] + $switchForm)['status'] === 400 && $bob->get('__id') == 11, 'the signed request of one person does not sign another out');
+$switched = call($alice, 'authorize', 'POST', $ownQuery(['state' => 'st-own']), $switchForm);
+check($switched['status'] === 303 && parse_url((string)$switched['location'], PHP_URL_PATH) === '/cms/auth/login' && (locationParams($switched['location'])['for'] ?? '') === 'app'
+    && strpos((string)$switched['location'], 'own.example') === false, 'another account: the browser goes to the sign-in page of this site');
+check($alice->get('__id') === null && codes() === $before, 'the login is ended and no code is issued');
+$returnUrl = (string)$alice->get('__returnUrl');
+$returnQuery = locationParams($returnUrl);
+check(strpos($returnUrl, '/cms/oauth/authorize?') === 0 && $returnQuery['client_id'] === 'own-site' && $returnQuery['redirect_uri'] === $ownRedirect && $returnQuery['resource'] === MCP
+    && $returnQuery['scope'] === 'cms.content.read' && $returnQuery['code_challenge'] === $challenge && $returnQuery['state'] === 'st-own' && $returnQuery['response_type'] === 'code',
+    'the return address is the same request on this site, built by the server');
+login($alice, 11);
+$asBob = call($alice, 'authorize', 'GET', $returnQuery);
+check($isShort($asBob) && strpos($asBob['body'], 'Сотрудник &lt;b&gt;11&lt;/b&gt;') !== false && codes() === $before, 'the other account sees the same request from the start');
+check(call($alice, 'authorize', 'POST', $returnQuery, ['_csrf' => csrf($alice), 'consent_request' => $switchForm['consent_request'], 'decision' => 'allow'])['status'] === 400 && codes() === $before, 'the signed request of the first account does not work for the second');
+login($alice, 10);
+
+// Other applications look and work as before.
+server()->ownApps = ['own-site' => $ownConfig];
+$restScreen = call($alice, 'authorize', 'GET', authorizeQuery($fresh, 'https://app.example/cb', $challenge));
+check($isStrict($restScreen) && strpos($restScreen['body'], 'Fresh') !== false && strpos($restScreen['body'], 'Свой сервис') === false, 'a client outside the configuration keeps the strict screen');
+server()->ownApps = [];
+
 echo "OK: {$checks} checks\n";

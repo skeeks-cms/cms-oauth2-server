@@ -8,6 +8,7 @@ use skeeks\cms\oauth2\models\CmsOauthClient;
 use skeeks\cms\oauth2\Oauth2ServerComponent;
 use skeeks\cms\oauth2\services\OauthClientService;
 use skeeks\cms\oauth2\services\OauthConsentService;
+use skeeks\cms\oauth2\services\OauthOwnAppService;
 use skeeks\cms\oauth2\services\OauthScopeDescriber;
 use skeeks\cms\oauth2\services\OauthTokenService;
 use Yii;
@@ -188,6 +189,9 @@ class OauthController extends Controller
             if ($signed['expired']) {
                 return $this->renderConsent($client, $authorization, 'Страница была открыта слишком долго. Проверьте запрос и подтвердите ещё раз.');
             }
+            if ((string)$request->post('decision') === 'switch') {
+                return $this->switchAccount($authorization);
+            }
             if ((string)$request->post('decision') !== 'allow') {
                 return $this->redirect($this->appendQuery($authorization['redirect_uri'], array_filter([
                     'error' => 'access_denied',
@@ -330,6 +334,42 @@ class OauthController extends Controller
         return $this->redirect($this->appendQuery($authorization['redirect_uri'], $params), $statusCode);
     }
 
+    /**
+     * "Sign in as another person": ends this login and sends the browser to the
+     * sign-in page; after it the person returns to the same authorization
+     * request, which is checked from the start for the new account.
+     *
+     * It is a decision of the screen, so it comes only by POST with CSRF and the
+     * signed request of the person who saw it: a link cannot sign anybody out.
+     * The return address is built here from that signed request, never taken
+     * from the browser.
+     */
+    protected function switchAccount(array $authorization)
+    {
+        $user = Yii::$app->user;
+        $user->logout();
+        if (!$user->isGuest) {
+            throw new ForbiddenHttpException('Не удалось выйти из учётной записи.');
+        }
+        $user->setReturnUrl(Url::to(['/cms/oauth/authorize',
+            'response_type' => 'code',
+            'client_id' => $authorization['client_id'],
+            'redirect_uri' => $authorization['redirect_uri'],
+            'resource' => $authorization['resource'],
+            'scope' => implode(' ', $authorization['scopes']),
+            'code_challenge' => $authorization['code_challenge'],
+            'code_challenge_method' => 'S256',
+        ] + ($authorization['state'] !== null ? ['state' => $authorization['state']] : [])));
+        $loginUrl = $user->loginUrl;
+        if (is_array($loginUrl)) {
+            $loginUrl['for'] = 'app';
+        }
+        // The response's own redirect, as User::loginRequired() does: a route in an array is taken from the root, not from this module.
+        return Yii::$app->response->redirect($loginUrl, 303);
+    }
+
+    protected function ownAppService(): OauthOwnAppService { return new OauthOwnAppService(['server' => $this->server()]); }
+
     protected function renderConsent(CmsOauthClient $client, array $authorization, ?string $notice = null)
     {
         $server = $this->server();
@@ -355,6 +395,8 @@ class OauthController extends Controller
                 : (int)ceil($server->tokenLifetime / 86400),
             'renewable' => $server->supportsRefreshTokens(),
             'remembers' => $this->consentService()->canRemember($authorization),
+            // The short screen of an application the configuration declares as the installation's own; null — the strict screen.
+            'ownApp' => $this->ownAppService()->match($client, $authorization, (string)Yii::$app->request->hostName),
             'consentRequest' => $this->consentService()->sign($authorization, (int)Yii::$app->user->id),
             'formAction' => Yii::$app->request->url,
         ]);

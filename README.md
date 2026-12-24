@@ -37,6 +37,19 @@ removed after a day. Settings of the `oauth2Server` component:
 `consentLifetime`, `consentRequestLifetime`, `registrationLimitPerIp`,
 `registrationLimitPerDay`, `unusedClientLifetime`, `scopeLabels`.
 
+### Own applications
+
+A site or service of the installation's owner that signs people in here can
+be declared in the configuration (`oauth2Server.ownApps`, by `client_id`).
+Its sign-in then shows a short screen in the application's own words — who
+signs in, which site, what it gets, "Продолжить" and "Отмена", and a way to
+sign in as another person — instead of the screen for unknown applications.
+The short screen appears only for the declared redirect URIs (https),
+resource and scopes; any other request of the same client, and any client
+that registered itself, gets the ordinary strict screen. Everything else is
+the same: the confirmation, CSRF, no framing, PKCE, and the screen at every
+sign-in for a web address. See `AGENTS.md`, "Own applications".
+
 After updating the package run the site migrations (`cms/migrate`). Until
 they run the screen already works; only remembering a consent and the
 per-address registration limit wait for the migration.

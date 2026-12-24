@@ -129,6 +129,7 @@ $evilUrl = authorizeUrl($evil, 'https://attacker.example.test/steal', $evilChall
 $guest = new Browser();
 $guestGet = $guest->get($evilUrl);
 check($guestGet['status'] === 302 && strpos((string)$guestGet['location'], 'attacker.example.test') === false, 'a guest is sent to sign in, not to the client');
+check(strpos((string)$guestGet['location'], 'for=app') !== false, 'the sign-in page is told that it is for an application: it keeps the way back');
 
 $alice = new Browser();
 check(in_array($alice->get($loginA)['status'], [200, 302], true), 'user A signs in');

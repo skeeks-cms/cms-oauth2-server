@@ -39,6 +39,11 @@ class OauthController extends Controller
                         throw new ForbiddenHttpException('Access denied.');
                     }
                     $user->setReturnUrl(Yii::$app->request->url);
+                    // `for=app` asks the sign-in page to keep that address and to leave the site's header and footer
+                    // out: an application opens it in a small window. A page that does not know the word ignores it.
+                    if (is_array($user->loginUrl)) {
+                        $user->loginUrl['for'] = 'app';
+                    }
                     return $user->loginRequired();
                 },
             ],

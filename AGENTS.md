@@ -65,6 +65,10 @@ user is the consent screen of `OauthController::actionAuthorize`:
   `Cache-Control: no-store`, `Referrer-Policy: no-referrer`. Do not move it
   into a site or cabinet layout and do not add outside resources.
 - A guest is sent to sign in and returns to the same request (GET and POST).
+  The sign-in address gets `for=app`: the page (`skeeks/cms-theme-unify-v2`,
+  `modules/cms/auth/login`) then keeps the return address of the session and
+  has no site header and footer, an application opens it in a small window.
+  Without the word that page replaces the return address with the cabinet.
 - A login on behalf of a user («Войти как пользователь») never reaches the
   screen: `skeeks/cms` denies the route `cms/oauth/authorize`, and the
   controller checks `impersonation->isActive()` itself. Keep both the screen

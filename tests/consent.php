@@ -510,6 +510,18 @@ $modal = call($alice, 'authorize', 'GET', $ownQuery(['origin' => 'https://other.
 check($modal['status'] === 200 && strpos($modal['headers']->get('Content-Security-Policy'), 'frame-ancestors https://own.example') !== false, 'only configured origin may frame consent');
 check(call($alice, 'authorize', 'GET', $ownQuery(['redirect_uri' => 'https://other.example/']))['status'] >= 400, 'different frame destination refused');
 check(call($alice, 'authorize', 'POST', $ownQuery(), ['decision' => 'allow'])['status'] === 400, 'modal still requires CSRF');
+$modalForm = ['_csrf' => csrf($alice), 'consent_request' => field($modal['body'], 'consent_request')];
+$cancel = call($alice, 'authorize', 'POST', $ownQuery(), $modalForm + ['decision' => 'deny']);
+check($cancel['status'] === 303 && (locationParams($cancel['location'])['error'] ?? '') === 'access_denied' && codes() === $before, 'cancel leaves no modal code');
+server()->ownApps['own-site']['modalLogin'] = false;
+check(call($alice, 'authorize', 'POST', $ownQuery(), $modalForm + ['decision' => 'allow'])['status'] === 403 && codes() === $before, 'configuration checked again on modal approval');
+server()->ownApps['own-site']['modalLogin'] = true;
+$accepted = call($alice, 'authorize', 'POST', $ownQuery(), $modalForm + ['decision' => 'allow']);
+check($accepted['status'] === 303 && strpos($accepted['location'], $ownRedirect.'?') === 0, 'modal approval returns to registered site');
+$modalCode = locationParams($accepted['location'])['code'] ?? '';
+check(exchange($ownClient, $modalCode, $ownRedirect, $verifier, MCP)['status'] === 200, 'modal PKCE exchange');
+check(exchange($ownClient, $modalCode, $ownRedirect, $verifier, MCP)['status'] === 400, 'modal code is single use');
+$before = codes();
 Yii::$app->detachBehavior('oauthModal');
 unset(server()->ownApps['own-site']['modalLogin']);
 $short = call($alice, 'authorize', 'GET', $ownQuery());

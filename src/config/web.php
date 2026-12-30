@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'as oauthModal' => \skeeks\cms\oauth2\ModalSession::class,
     'modules' => [
         'cms' => [
             'controllerMap' => [

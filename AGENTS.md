@@ -233,3 +233,13 @@ a name is shown by its technical name, never hidden.
 - Check the migration up → down → up on MariaDB (SQLite cannot drop a column).
 - Validate Composer JSON and PHP syntax when a PHP runtime is available.
 - Use `ast-index` before raw search for SkeekS vendor symbols.
+
+## Modal login of an own application
+
+Exception to frame-ancestors 'none' above. Only an own app explicitly enabled
+with modalLogin, on its exact registered HTTPS origin, may frame login and
+consent. The decision is repeated after validating the signed POST. Do not
+allow arbitrary origins, wildcard subdomains or dynamic clients. The CMS
+widget handles passwords, codes, consent and throttling. Its AJAX requests
+must use the same ModalSession and CSRF as the frame. Test the cross-origin
+widget with the frame-safe yii2-sx Window.js and with storage unavailable.

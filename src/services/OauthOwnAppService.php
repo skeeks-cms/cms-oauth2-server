@@ -84,6 +84,19 @@ class OauthOwnAppService extends BaseObject
         ];
     }
 
+    /** The only permitted parent is the exact origin of an opted-in, registered product. */
+    public function modalOrigin(CmsOauthClient $client, array $request): ?string
+    {
+        if (($this->server->ownApps[$client->client_id]['modalLogin'] ?? false) !== true
+            || !$this->match($client, $request) || !$client->allowsRedirectUri($request['redirect_uri'])) {
+            return null;
+        }
+        if (!preg_match('~^(https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?)/~D', $request['redirect_uri'], $parts)) {
+            return null;
+        }
+        return $parts[1];
+    }
+
     /** https, or — only where the configuration allows it (a development stand) — http on this computer. */
     protected function isOwnRedirectUri(string $uri, bool $allowLocalHttp): bool
     {

@@ -39,6 +39,10 @@ class OauthController extends Controller
                     if (!$user->isGuest) {
                         throw new ForbiddenHttpException('Access denied.');
                     }
+                    if ($this->modalFlow()) {
+                        $this->modalLogin();
+                        return;
+                    }
                     $user->setReturnUrl(Yii::$app->request->url);
                     // `for=app` asks the sign-in page to keep that address and to leave the site's header and footer
                     // out: an application opens it in a small window. A page that does not know the word ignores it.
@@ -186,6 +190,9 @@ class OauthController extends Controller
                 }
             }
             list($client, $authorization) = $this->validateAuthorization($authorization);
+            if ($this->modalFlow()) {
+                $this->modalParent($client, $authorization);
+            }
             if ($signed['expired']) {
                 return $this->renderConsent($client, $authorization, 'Страница была открыта слишком долго. Проверьте запрос и подтвердите ещё раз.');
             }
@@ -203,6 +210,56 @@ class OauthController extends Controller
             return $this->issueCode($client, $authorization, 303);
         }
 
+        list($client, $authorization) = $this->validatedQuery();
+        if ($consents->isRemembered($userId, $client, $authorization)) {
+            return $this->issueCode($client, $authorization, 302);
+        }
+        return $this->renderConsent($client, $authorization);
+    }
+
+    protected function modalFlow(): ?string
+    {
+        return Yii::$app->getBehavior('oauthModal')->flow ?? null;
+    }
+
+    protected function modalParent($client, $authorization): string
+    {
+        $origin = $this->ownAppService()->modalOrigin($client, $authorization);
+        if (!$origin) {
+            throw new ForbiddenHttpException();
+        }
+        return $origin;
+    }
+
+    /** A guest sees the same guarded CMS widget, with no site layout or analytics. */
+    protected function modalLogin(): void
+    {
+        $this->sendConsentHeaders();
+        $request = Yii::$app->request;
+        if (!$request->isGet) {
+            throw new ForbiddenHttpException();
+        }
+        list($client, $authorization) = $this->validatedQuery();
+        $parent = $this->modalParent($client, $authorization);
+        $session = Yii::$app->session;
+        if ($request->headers->get('X-Skeeks-Probe') === '1') {
+            Yii::$app->response->format = Response::FORMAT_JSON;
+            Yii::$app->response->content = Json::encode(['ready' => $session->get('modalFlow') === $this->modalFlow()]);
+            return;
+        }
+        $session->set('modalFlow', $this->modalFlow());
+        Yii::$app->user->setReturnUrl($request->url);
+        $response = Yii::$app->response;
+        $response->headers->set('Content-Security-Policy', "frame-ancestors $parent; base-uri 'none'; form-action 'self'; connect-src 'self'; script-src 'self' 'unsafe-inline'");
+        $response->content = $this->renderPartial('@skeeks/cms/oauth2/views/oauth/login', [
+            'flow' => $this->modalFlow(), 'parent' => $parent,
+            'dark' => $request->get('theme') === 'dark',
+        ]);
+    }
+
+    protected function validatedQuery(): array
+    {
+        $request = Yii::$app->request;
         $query = $this->readAuthorizationQuery();
         if ($request->get('response_type') !== 'code') {
             throw new BadRequestHttpException('Only response_type=code is supported.');
@@ -210,7 +267,7 @@ class OauthController extends Controller
         if ((string)$request->get('code_challenge_method', 'S256') !== 'S256') {
             throw new BadRequestHttpException('PKCE code_challenge with S256 is required.');
         }
-        list($client, $authorization) = $this->validateAuthorization([
+        return $this->validateAuthorization([
             'client_id' => $query['client_id'],
             'redirect_uri' => $query['redirect_uri'],
             'resource' => $query['resource'],
@@ -218,10 +275,6 @@ class OauthController extends Controller
             'code_challenge' => $query['code_challenge'],
             'state' => $query['state'],
         ]);
-        if ($consents->isRemembered($userId, $client, $authorization)) {
-            return $this->issueCode($client, $authorization, 302);
-        }
-        return $this->renderConsent($client, $authorization);
     }
 
     public function actionToken()
@@ -351,6 +404,9 @@ class OauthController extends Controller
         if (!$user->isGuest) {
             throw new ForbiddenHttpException('Не удалось выйти из учётной записи.');
         }
+        if ($this->modalFlow()) {
+            return $this->redirect(Yii::$app->request->url, 303);
+        }
         $user->setReturnUrl(Url::to(['/cms/oauth/authorize',
             'response_type' => 'code',
             'client_id' => $authorization['client_id'],
@@ -375,9 +431,9 @@ class OauthController extends Controller
         $server = $this->server();
         $describer = new OauthScopeDescriber($server->getScopeLabels());
         $nonce = Yii::$app->security->generateRandomString(24);
-        // Nothing but this page's own inline style and script may load or run, and nothing may frame it.
+        $parent = $this->modalFlow() ? $this->modalParent($client, $authorization) : "'none'";
         Yii::$app->response->headers->set('Content-Security-Policy',
-            "default-src 'none'; style-src 'nonce-{$nonce}'; script-src 'nonce-{$nonce}'; base-uri 'none'; frame-ancestors 'none'");
+            "default-src 'none'; style-src 'nonce-{$nonce}'; script-src 'nonce-{$nonce}'; base-uri 'none'; frame-ancestors $parent");
         $site = Yii::$app->has('skeeks') && Yii::$app->skeeks->site ? Yii::$app->skeeks->site : null;
         $html = $this->renderPartial('@skeeks/cms/oauth2/views/oauth/consent', [
             'nonce' => $nonce,
@@ -398,6 +454,7 @@ class OauthController extends Controller
             // The short screen of an application the configuration declares as the installation's own; null — the strict screen.
             'ownApp' => $this->ownAppService()->match($client, $authorization, (string)Yii::$app->request->hostName),
             'consentRequest' => $this->consentService()->sign($authorization, (int)Yii::$app->user->id),
+            'flow' => $this->modalFlow(), 'parentOrigin' => $parent,
             'formAction' => Yii::$app->request->url,
         ]);
         // The page is the response content, not data: response handlers of the site that

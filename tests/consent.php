@@ -501,6 +501,17 @@ check(strpos($plain['body'], 'Свой сервис') === false, 'its words do n
 
 server()->ownApps = ['own-site' => $ownConfig];
 $before = codes();
+// Frame permission is separate from the short wording of a first-party screen.
+Yii::$app->attachBehavior('oauthModal', new \skeeks\cms\oauth2\ModalSession());
+Yii::$app->getBehavior('oauthModal')->flow = str_repeat('a', 32);
+check(call($alice, 'authorize', 'GET', $ownQuery())['status'] === 403, 'own app is not frameable by default');
+server()->ownApps['own-site']['modalLogin'] = true;
+$modal = call($alice, 'authorize', 'GET', $ownQuery(['origin' => 'https://other.example']));
+check($modal['status'] === 200 && strpos($modal['headers']->get('Content-Security-Policy'), 'frame-ancestors https://own.example') !== false, 'only configured origin may frame consent');
+check(call($alice, 'authorize', 'GET', $ownQuery(['redirect_uri' => 'https://other.example/']))['status'] >= 400, 'different frame destination refused');
+check(call($alice, 'authorize', 'POST', $ownQuery(), ['decision' => 'allow'])['status'] === 400, 'modal still requires CSRF');
+Yii::$app->detachBehavior('oauthModal');
+unset(server()->ownApps['own-site']['modalLogin']);
 $short = call($alice, 'authorize', 'GET', $ownQuery());
 check($isShort($short) && !$isStrict($short), 'a declared own application gets the short screen');
 check(codes() === $before && $short['location'] === null, 'the short screen issues no code by GET');

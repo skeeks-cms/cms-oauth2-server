@@ -278,5 +278,10 @@ $plural = function (int $n, string $one, string $few, string $many): string {
         </form>
     <?php endif; ?>
 </main>
+<?php if (!empty($flow)): ?>
+<script nonce="<?= Html::encode($nonce) ?>">
+window.parent.postMessage({type:'sx-login-size',flow:<?= \yii\helpers\Json::htmlEncode($flow) ?>,height:document.querySelector('main').offsetHeight},<?= \yii\helpers\Json::htmlEncode($parentOrigin) ?>);
+</script>
+<?php endif ?>
 </body>
 </html>

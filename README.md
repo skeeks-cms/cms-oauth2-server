@@ -59,3 +59,17 @@ their resources and scopes through the `oauth2Server.resources` configuration.
 
 See `AGENTS.md` for architecture, resource registration and mandatory
 engineering rules for AI agents.
+
+## Вход на странице своего продукта
+
+В настройках oauth2Server.ownApps для каждого своего клиента укажите
+modalLogin = true, точные redirectUris по HTTPS, ресурс, права и текст доступа.
+Нужны штатный виджет входа Unify и версия yii2-sx с поддержкой окон разных доменов.
+Продукт открывает обычный запрос авторизации с PKCE в iframe и добавляет
+sx_modal (случайные 32 шестнадцатеричные цифры в нижнем регистре) и при необходимости
+theme=dark. Проверяет event.origin, event.source и flow сообщения sx-login-size.
+Сервер входа разрешает только источник из проверенного адреса возврата.
+Форма работает в отдельном сеансе с cookie Partitioned. Подтверждение прав
+остаётся обязательным. Страница возврата продукта проверяет state, обменивает
+код на сервере и сообщает своей странице только результат. Оставьте ссылку
+на обычный вход в той же вкладке на случай ограничений браузера.
